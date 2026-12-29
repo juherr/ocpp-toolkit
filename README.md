@@ -402,9 +402,10 @@ calls running or queued, is rejected: the station gets one `[4,"<id>","InternalE
 have been responded to or have timed out". The bound per station keeps one station that does not wait for its answers
 from taking every thread, while the other stations are still served. It counts the calls by station id,
 case-insensitively, over the successive connections of the station: a reconnection does not reset it while the calls
-of the previous connection still run. A slot is freed once the answer of its call is sent, so a station that sends its
-next CALL as soon as it receives an answer may still find the slot taken for a moment: keep the bound above one. Many
-stations sending slow calls can still take every thread of the server-wide bound.
+of the previous connection still run. Raise it when slow handlers and reconnections add up. A slot is freed just before
+the answer of its call is sent, so a station that waits for each answer is served even with a bound of one. A CALL the
+station gave up on after its own timeout still holds its slot until its handler ends. Many stations sending slow calls
+can still take every thread of the server-wide bound.
 
 The `cause` of the event tells the two rejections apart: a `StationCallLimitExceededException` when the station exceeded
 its bound, the exception of the executor, by default a plain `RejectedExecutionException`, when the server is saturated.

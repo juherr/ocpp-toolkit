@@ -232,7 +232,7 @@ class OcppWampServerApp internal constructor(
                             }
 
                             val startCall = clock.now()
-                            chargingStationConnection.submitCall(wampMessage) {
+                            chargingStationConnection.submitCall(wampMessage) { inboundCall ->
                                 var failureCategory = OcppErrorCategory.HANDLER_ERROR
                                 try {
                                     val callQueueLatency = clock.now() - startCall
@@ -283,6 +283,8 @@ class OcppWampServerApp internal constructor(
                                             "[latency=${callQueueLatency.inWholeMilliseconds}ms]"
                                     )
                                     FrameLog.outbound(logContext, respJson)
+                                    // before the send: the station may send its next call as it receives the answer
+                                    inboundCall.releaseStationSlot()
                                     ws.send(WsMessage(respJson))
                                 } catch (t: Throwable) {
                                     // Throwable on purpose: a handler failing with an Error is still a handler failure.
@@ -312,6 +314,7 @@ class OcppWampServerApp internal constructor(
                                             t
                                         )
                                     )
+                                    inboundCall.releaseStationSlot()
                                     chargingStationConnection.answerFailedCall(wampMessage, failureCategory, t)
                                 }
                             }
@@ -374,15 +377,17 @@ class OcppWampServerApp internal constructor(
         stationLocks.withLock(stationKey(ocppId), block)
 
     /**
-     * Runs an inbound call on the calls executor, keeping it counted in [inFlightInboundCalls] and in the calls of its
-     * station until its response has been sent. The caller must have incremented [inFlightInboundCalls].
+     * Runs an inbound call on the calls executor, keeping it counted in [inFlightInboundCalls] until its response has
+     * been sent, for the shutdown to wait for it, and in the calls of its station until just before, so that a station
+     * sending its next call as it receives the answer finds the slot free. The caller must have incremented
+     * [inFlightInboundCalls], and [call] releases the slot of the [InboundCall] it gets before it answers.
      *
      * A call beyond [OcppWampServerSettings.maxCallsPerStation], or that the executor does not run, by a rejection or
      * otherwise, is answered with an `InternalError` CALLERROR and reported once as a
      * [OcppErrorCategory.TRANSPORT_ERROR], unless the executor failed with a [VirtualMachineError]. The cause of the
      * former is a [StationCallLimitExceededException].
      */
-    private fun ChargingStationConnection.submitCall(message: WampMessage, call: () -> Unit) {
+    private fun ChargingStationConnection.submitCall(message: WampMessage, call: (InboundCall) -> Unit) {
         val task = InboundCall(ocppId, call)
         try {
             if (!callsPerStation.tryAcquire(ocppId)) {
@@ -390,7 +395,7 @@ class OcppWampServerApp internal constructor(
                     "${settings.maxCallsPerStation} calls of the station already in flight"
                 )
             }
-            task.holdsStationSlot = true
+            task.holdsStationSlot.set(true)
             callsExecutor.execute(task)
         } catch (t: Throwable) {
             if (task.claim()) {
@@ -400,6 +405,7 @@ class OcppWampServerApp internal constructor(
                         errorListener?.notifySafely(
                             errorEvent(OcppErrorCategory.TRANSPORT_ERROR, message, MessageErrorCode.INTERNAL_ERROR, t)
                         )
+                        task.releaseStationSlot()
                         answerFailedCall(message, OcppErrorCategory.TRANSPORT_ERROR, t)
                     } catch (e: VirtualMachineError) {
                         // thrown by the send of the answer: reported by nobody, ws.onError must not report it either
@@ -620,7 +626,10 @@ class OcppWampServerApp internal constructor(
     fun getChargingStationOcppVersion(ocppId: CSOcppId): OcppVersion =
         getChargingStationConnection(ocppId).ocppVersion
 
-    /** The inbound calls in flight per [stationKey], the stations with none left out. */
+    /** The inbound calls whose answer is not sent yet, which the shutdown waits for. */
+    internal fun callsInFlight(): Int = inFlightInboundCalls.get()
+
+    /** The inbound calls holding a slot of their station, per [stationKey], the stations with none left out. */
     internal fun callsInFlightPerStation(): Map<String, Int> = callsPerStation.snapshot()
 
     fun newRoutingHandler() = websockets(ocppWsEndpoint.uriTemplate.toString() bind ::newConnection)
@@ -630,19 +639,27 @@ class OcppWampServerApp internal constructor(
      * executor fails without running it, or by the shutdown when it drops it from the queue: whichever claims it
      * releases its counts, exactly once, and only the call or the submission answers it.
      */
-    private inner class InboundCall(private val ocppId: CSOcppId, private val call: () -> Unit) : Runnable {
+    private inner class InboundCall(private val ocppId: CSOcppId, private val call: (InboundCall) -> Unit) : Runnable {
         private val claimed = AtomicBoolean(false)
 
-        // set before the submission, which happens-before the run and the drop of the task
-        var holdsStationSlot = false
+        /** Whether this call holds a slot of its station: set once taken, and cleared by the only release of it. */
+        val holdsStationSlot = AtomicBoolean(false)
 
         fun claim(): Boolean = claimed.compareAndSet(false, true)
 
-        /** Releases the counts of a claimed call: the call in flight, and the slot of its station when it took one. */
-        fun release() {
-            if (holdsStationSlot) {
+        /**
+         * Frees the slot of the station, when this call still holds one: just before the answer is sent, then again by
+         * [release] for the calls that are not answered, a second release never freeing the slot of another call.
+         */
+        fun releaseStationSlot() {
+            if (holdsStationSlot.compareAndSet(true, false)) {
                 callsPerStation.release(ocppId)
             }
+        }
+
+        /** Releases the counts of a claimed call: the call in flight, and the slot of its station if still held. */
+        fun release() {
+            releaseStationSlot()
             inFlightInboundCalls.decrementAndGet()
         }
 
@@ -652,7 +669,7 @@ class OcppWampServerApp internal constructor(
         override fun run() {
             if (claim()) {
                 try {
-                    call()
+                    call(this)
                 } finally {
                     release()
                 }
@@ -661,12 +678,13 @@ class OcppWampServerApp internal constructor(
     }
 
     /**
-     * The inbound calls in flight of each station, by [stationKey], up to [max] each: a station with none has no entry.
+     * The slots the inbound calls of each station hold, by [stationKey], up to [max] each: a station with none has no
+     * entry.
      */
     private class CallsPerStation(private val max: Int) {
         private val counts = ConcurrentHashMap<String, Int>()
 
-        /** Takes a slot of the station [ocppId], unless it already has [max] calls in flight. */
+        /** Takes a slot of the station [ocppId], unless its calls already hold [max] of them. */
         fun tryAcquire(ocppId: CSOcppId): Boolean {
             var acquired = false
             counts.compute(stationKey(ocppId)) { _, count ->
@@ -681,7 +699,7 @@ class OcppWampServerApp internal constructor(
             return acquired
         }
 
-        /** Releases a slot [tryAcquire] took, removing the station once it has no call in flight. */
+        /** Releases a slot [tryAcquire] took, removing the station once its calls hold none. */
         fun release(ocppId: CSOcppId) {
             counts.computeIfPresent(stationKey(ocppId)) { _, count -> if (count <= 1) null else count - 1 }
         }

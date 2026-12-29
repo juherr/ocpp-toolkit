@@ -38,9 +38,10 @@ open class OcppWampServerSettings(
     /**
      * How many inbound calls of one charging station may be running or queued at once, counted by station id over
      * its successive connections; a call beyond is rejected, while the calls of the other stations are still served.
-     * A conforming station has one call in flight at a time, but a slot is freed only once the answer of its call is
-     * sent, so that a station sending its next call as soon as it receives an answer may find it still taken: keep
-     * the bound above one. Applies whether or not [buildCallsExecutor] is overridden.
+     * A slot is freed just before the answer of its call is sent, so that a station that waits for each answer is
+     * served even with a bound of one. A call still running keeps its slot after a reconnection, or once the station
+     * stopped waiting for it: raise the bound when the handlers are slow. Applies whether or not [buildCallsExecutor]
+     * is overridden.
      */
     val maxCallsPerStation: Int = DEFAULT_MAX_CALLS_PER_STATION
 ) {
