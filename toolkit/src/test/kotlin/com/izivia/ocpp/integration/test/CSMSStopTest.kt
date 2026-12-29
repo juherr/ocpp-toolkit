@@ -13,6 +13,7 @@ import io.mockk.every
 import io.mockk.mockk
 import io.mockk.spyk
 import io.mockk.verify
+import io.mockk.verifyOrder
 import org.junit.jupiter.api.Test
 import strikt.api.expect
 import strikt.api.expectCatching
@@ -138,6 +139,96 @@ class CSMSStopTest {
     }
 
     @Test
+    fun `stop refuses with 503 a handshake on the next transport while the first one still drains`() {
+        val drainingPort = getFreePort()
+        val nextPort = getFreePort()
+        val settings = OcppWampServerSettings(timeoutInMs = 5_000)
+        val drainingTransport = WebsocketServer(setOf(OcppVersion.OCPP_1_6), "ws", settings = settings)
+        val nextTransport = WebsocketServer(setOf(OcppVersion.OCPP_1_6), "ws", settings = settings)
+        val csms = CSMS(
+            // drained in this order
+            transports = linkedMapOf(
+                drainingTransport to (drainingPort to setOf(OcppVersion.OCPP_1_6)),
+                nextTransport to (nextPort to setOf(OcppVersion.OCPP_1_6))
+            ),
+            csmsApis = setOf(mockk<ChargePointOperations16>(relaxed = true)),
+            fn = { ChargingStationConfig(acceptConnection = true, soapUrl = null) }
+        )
+        val handlerStarted = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val drainingClient = clearCacheClient(drainingPort, "TEST1") {
+            handlerStarted.countDown()
+            release.await(10, TimeUnit.SECONDS)
+        }
+        val nextClient = clearCacheClient(nextPort, "TEST2")
+        csms.start()
+
+        var stop: CompletableFuture<Void>? = null
+        try {
+            drainingClient.connect()
+            nextClient.connect()
+            awaitConnected(timeoutMs = 10_000) { nextTransport.clearCache("TEST2") }
+            val pending = CompletableFuture.supplyAsync {
+                awaitConnected(timeoutMs = 10_000) { drainingTransport.clearCache("TEST1") }
+            }
+            expectThat(handlerStarted.await(15, TimeUnit.SECONDS))
+                .describedAs { "handler started, call $pending" }
+                .isTrue()
+
+            // the pending call holds the drain of the first transport open until released
+            stop = CompletableFuture.runAsync { csms.stop() }
+            val late = handshakeOnceDraining(nextPort, "LATE")
+            val served = runCatching { nextTransport.clearCache("TEST2").status }
+
+            expect {
+                that(late.status).isEqualTo(503)
+                that(served.getOrNull()).describedAs { "call on an open connection of the next transport: $served" }
+                    .isEqualTo(ClearCacheStatus.Accepted)
+                that(pending.isDone).describedAs("pending call answered").isFalse()
+            }
+
+            release.countDown()
+            stop.get(10, TimeUnit.SECONDS)
+            expectThat(pending.get(5, TimeUnit.SECONDS).status).isEqualTo(ClearCacheStatus.Accepted)
+        } finally {
+            release.countDown()
+            drainingClient.close()
+            nextClient.close()
+            if (stop == null) csms.stop() else runCatching { stop.get(10, TimeUnit.SECONDS) }
+        }
+    }
+
+    @Test
+    fun `stop refuses and drains every transport when one fails to refuse new connections`() {
+        val failingPort = getFreePort()
+        val nextPort = getFreePort()
+        val failingTransport = spyk(WebsocketServer(setOf(OcppVersion.OCPP_1_6), "ws")) {
+            every { refuseNewConnections() } throws IllegalStateException("refusal failed")
+        }
+        val nextTransport = spyk(WebsocketServer(setOf(OcppVersion.OCPP_1_6), "ws"))
+        val csms = CSMS(
+            transports = linkedMapOf(
+                failingTransport to (failingPort to setOf(OcppVersion.OCPP_1_6)),
+                nextTransport to (nextPort to setOf(OcppVersion.OCPP_1_6))
+            ),
+            csmsApis = setOf(mockk<ChargePointOperations16>(relaxed = true)),
+            fn = { ChargingStationConfig(acceptConnection = true, soapUrl = null) }
+        )
+        csms.start()
+
+        expectThrows<IllegalStateException> { csms.stop() }
+            .get { message }.isEqualTo("refusal failed")
+
+        verifyOrder {
+            nextTransport.refuseNewConnections()
+            failingTransport.shutdown()
+            nextTransport.shutdown()
+        }
+        expectCatching { ServerSocket(failingPort).close() }.isSuccess()
+        expectCatching { ServerSocket(nextPort).close() }.isSuccess()
+    }
+
+    @Test
     fun `stop releases the ports even when a transport fails to shut down`() {
         val port = getFreePort()
         val transport = WebsocketServer(setOf(OcppVersion.OCPP_1_6), "ws")
@@ -242,7 +333,18 @@ class CSMSStopTest {
         fn = { ChargingStationConfig(acceptConnection = true, soapUrl = null) }
     )
 
-    // stop() raises the shutdown flag of the transport as it starts, a moment after it is called: the handshakes
+    private fun clearCacheClient(port: Int, ocppId: String, onCall: () -> Unit = {}) =
+        WebsocketClient(ocppId, OcppVersionWamp.OCPP_1_6, "ws://localhost:$port/ws").apply {
+            receiveMessageClass(ClearCacheReq::class, "ClearCache") { _: ClearCacheReq ->
+                onCall()
+                ClearCacheResp(ClearCacheStatus.Accepted)
+            }
+        }
+
+    private fun WebsocketServer.clearCache(ocppId: String): ClearCacheResp =
+        sendMessageClass(ClearCacheResp::class, ocppId, "ClearCache", ClearCacheReq())
+
+    // stop() makes the transports refuse new connections as it starts, a moment after it is called: the handshakes
     // upgraded before it are retried, until one is refused or the deadline passes
     private fun handshakeOnceDraining(port: Int, ocppId: String): Handshake {
         val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2)

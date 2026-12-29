@@ -122,6 +122,11 @@ class UndertowOcppWampServer(
         return serverConfig
     }
 
+    override fun refuseNewConnections() {
+        logger.info("refusing new connections")
+        wsApp.refuseNewConnections()
+    }
+
     override fun shutdown() {
         logger.info("shutting down ocpp wamp server")
         wsApp.shutdown()

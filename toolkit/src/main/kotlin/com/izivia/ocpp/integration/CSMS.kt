@@ -137,20 +137,25 @@ class CSMS(
     }
 
     /**
-     * Gracefully stops the CSMS: every transport is shut down first, so that pending calls complete,
-     * then the HTTP servers are stopped.
+     * Gracefully stops the CSMS: every transport first refuses new connections, then the transports are shut down one
+     * after the other, so that pending calls complete, then the HTTP servers are stopped.
      *
      * This blocks until the pending calls are answered or time out, and is irreversible: the CSMS
-     * cannot be started again afterwards. A transport that fails to shut down does not prevent the
-     * other transports from draining nor the HTTP servers from stopping: the first failure is
+     * cannot be started again afterwards. A transport that fails to refuse new connections or to shut down does not
+     * prevent the other transports from doing so nor the HTTP servers from stopping: the first failure is
      * rethrown once the servers are stopped, with the later ones added as suppressed.
      *
-     * Once a WebSocket transport has begun to drain, a new handshake on its path is refused with an HTTP 503 instead of
-     * being upgraded, and so is one whose admission was running when the drain began. Only a handshake whose
-     * admission had already decided just before the drain may still be upgraded, its connection then closed at once.
+     * From the beginning of the stop, and on every WebSocket transport, even one whose drain has not begun, a new
+     * handshake is refused with an HTTP 503 instead of being upgraded, and so is one whose admission was running then.
+     * Only a handshake whose admission had already decided just before may still be upgraded, its connection then
+     * closed at once. The connections already open are served until their own transport drains.
      */
     fun stop() {
         val failures = mutableListOf<Throwable>()
+        // before any drain, which blocks: the next transports would otherwise accept connections in the meantime
+        for (transport in serverTransports) {
+            runCatching { transport.refuseNewConnections() }.onFailure { failures += it }
+        }
         for (transport in serverTransports) {
             runCatching { transport.shutdown() }.onFailure { failures += it }
         }
