@@ -475,6 +475,19 @@ station: the newly admitted connection replaces the other, and `sendBlocking("CS
 by the lowercased id. The id as sent is kept everywhere else: in `WampMessageMeta.ocppId` and the `RequestMetadata`
 of the calls, in the connection events and in the logs.
 
+This is a breaking change for an application keyed by mixed-case ids: earlier versions passed the id as sent, so a
+lookup such as `secrets[id]` with the key `CS01` now finds nothing. Four places are concerned:
+
+- a `ConnectionAuthorizer` and the `securityOf` of a `SecurityProfileAuthorizer`: every such station gets a 401;
+- `OcppWampServerHandler.accept`, and `fn` with the `toolkit` module: every such station gets a 404;
+- `transportFor`, which asks `fn` for the transport of a call sent to a station: the call fails with an
+  `IllegalStateException` "No transport to send a message to …".
+
+Before upgrading, key these maps and sets by the lowercased id, or make them case-insensitive with a
+`TreeMap(String.CASE_INSENSITIVE_ORDER)`. A fallback that admits unknown ids needs the same care: it would admit such
+a station without its password. When the authorizer or the handlers refuse a station whose id is not already in
+lowercase, the server logs the refusal as a warning saying that the callbacks received the id lowercased.
+
 Earlier versions completed the handshake of a refused station, then answered each of its calls, BootNotification
 included, with a CALLERROR `InternalError` "No action handler found". Such a station now gets a 404 instead. To keep a
 station connected while refusing it, accept the connection and answer its BootNotification with `Rejected` or
