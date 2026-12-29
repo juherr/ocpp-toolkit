@@ -211,7 +211,9 @@ class OcppSoapServerTransport private constructor(
                             // out of memory or stack: nothing to answer with, and its message quotes no payload
                             throw e
                         } catch (t: Throwable) {
-                            // Throwable on purpose: a handler failing with an Error is still a handler failure
+                            // Throwable on purpose: a handler failing with an Error is still a handler failure. A
+                            // CancellationException too: no coroutine of the toolkit encloses this call, and http4k
+                            // would answer it with its stack trace, message included
                             logHandlingFailure(logger, msg, parsed?.messageId, t)
                             errorListener?.notifySafely(
                                 OcppErrorEvent(
@@ -223,6 +225,8 @@ class OcppSoapServerTransport private constructor(
                                     cause = t
                                 )
                             )
+                            // answered, not swallowed: the worker thread must still see that it was interrupted
+                            if (t is InterruptedException) Thread.currentThread().interrupt()
                             Response(INTERNAL_SERVER_ERROR)
                         }
                     } else {

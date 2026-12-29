@@ -78,7 +78,9 @@ class OcppSoapClientTransport private constructor(
     }
 
     private val targetRoute = target.removeSuffix("/") + "/"
-    private fun routeHandler(): HttpHandler = { request: Request ->
+
+    /** Handles the calls of the central system. Internal so that a test can call it on its own thread. */
+    internal fun routeHandler(): HttpHandler = { request: Request ->
         val payload = request.bodyString()
         val action = extractAction(payload)
         val message = HttpMessage(
@@ -194,9 +196,12 @@ class OcppSoapClientTransport private constructor(
                     // out of memory or stack: nothing to answer with, and its message quotes no payload
                     throw e
                 } catch (t: Throwable) {
-                    // Throwable, as on the server: rethrown, an Error reaches Undertow, which logs its message
+                    // Throwable, as on the server: rethrown, an Error reaches Undertow, which logs its message, and
+                    // http4k answers a CancellationException with its stack trace, message included
                     logHandlingFailure(logger, msg, messageId, t)
                     errorListener?.notifySafely(errorEvent(failureCategory, msg.action, messageId, t))
+                    // answered, not swallowed: the worker thread must still see that it was interrupted
+                    if (t is InterruptedException) Thread.currentThread().interrupt()
                     Response(Status.INTERNAL_SERVER_ERROR)
                 }
             } else {

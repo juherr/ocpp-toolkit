@@ -43,6 +43,7 @@ import strikt.assertions.isNotEmpty
 import strikt.assertions.isNotNull
 import java.net.ServerSocket
 import java.util.UUID
+import java.util.concurrent.CancellationException
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.time.Instant
 
@@ -127,6 +128,35 @@ class OcppSoapLogLeakTest {
     }
 
     @Test
+    fun `a call whose handler is cancelled on the server is logged without its payload and header values`() {
+        val logs = serverExchange(
+            body = authorizeEnvelope("Authorize"),
+            expectedStatus = Status.INTERNAL_SERVER_ERROR
+        ) { req -> throw CancellationException("cancelled for idTag ${req.idTag}") }
+
+        expectThat(logs).any {
+            get { formattedMessage }.contains(
+                "[$OCPP_ID] java.util.concurrent.CancellationException while handling Authorize"
+            )
+        }
+        expectNoLeak(logs)
+    }
+
+    @Test
+    fun `a call whose handler is interrupted on the server is still answered and logged without its payload`() {
+        // the worker thread writes the answer with its interrupt flag restored
+        val logs = serverExchange(
+            body = authorizeEnvelope("Authorize"),
+            expectedStatus = Status.INTERNAL_SERVER_ERROR
+        ) { req -> throw InterruptedException("interrupted for idTag ${req.idTag}") }
+
+        expectThat(logs).any {
+            get { formattedMessage }.contains("[$OCPP_ID] java.lang.InterruptedException while handling Authorize")
+        }
+        expectNoLeak(logs)
+    }
+
+    @Test
     fun `a call whose envelope does not parse on the server is logged without its payload and header values`() {
         val logs = serverExchange(
             body = authorizeEnvelope("Authorize").substringBefore("</idTag>"),
@@ -174,6 +204,21 @@ class OcppSoapLogLeakTest {
         expectThat(logs).any {
             get { formattedMessage }.contains(
                 "[$ESCAPED_FORGED_ID] kotlin.NotImplementedError while handling RemoteStartTransaction"
+            )
+        }
+        expectNoLeak(logs)
+    }
+
+    @Test
+    fun `a call whose handler is cancelled on the client is logged without its payload and header values`() {
+        val logs = clientExchange(
+            body = remoteStartEnvelope("RemoteStartTransaction"),
+            expectedStatus = Status.INTERNAL_SERVER_ERROR
+        ) { req -> throw CancellationException("cancelled for idTag ${req.idTag}") }
+
+        expectThat(logs).any {
+            get { formattedMessage }.contains(
+                "[$ESCAPED_FORGED_ID] java.util.concurrent.CancellationException while handling RemoteStartTransaction"
             )
         }
         expectNoLeak(logs)
