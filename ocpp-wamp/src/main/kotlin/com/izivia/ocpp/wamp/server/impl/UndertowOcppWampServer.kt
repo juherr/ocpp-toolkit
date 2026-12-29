@@ -67,7 +67,8 @@ class UndertowOcppWampServer(
 
     private fun admit(exch: HttpServerExchange): WebSocketUpgradeDecision? {
         val ocppId = ocppWsEndpoint.extractChargingStationOcppId(exch.requestURI) ?: return null
-        // no OCPP identity holds a control, line separator or format character: refused before any callback sees it
+        // an id holding a control character, a line separator or a character used for spoofing, such as a
+        // bidirectional control, is refused before any callback sees it
         if (ocppId.hasForbiddenIdentityCharacter()) {
             logger.info("[${ocppId.escapedForLog()}] connection refused - forbidden character in the station id")
             return NOT_FOUND

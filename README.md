@@ -461,10 +461,17 @@ has a connection, and no connection listener is notified. By default, the check 
 every upgrade request, so `fn` and `accept` must be fast (see [Slow admission callbacks](#slow-admission-callbacks)
 otherwise) and must not throw: an exception fails the handshake with an HTTP 500.
 
-A station id holding a control character, a Unicode line or paragraph separator or a Unicode format character (such
-as U+202E), once percent-decoded, fails its handshake with an HTTP 404 before the authorizer, `accept` or `fn` is
-called: OCPP 2.0.1 types the identity as an `identifierString` (OCPP-J Part 4 §3.1.1), whose character set (Part 2
-§2.1.4) excludes them.
+A station id holding one of these characters, once percent-decoded, fails its handshake with an HTTP 404 before the
+authorizer, `accept` or `fn` is called:
+
+- a control character, or a Unicode line or paragraph separator (U+2028, U+2029);
+- a bidirectional control, such as U+202E;
+- an invisible character that makes two ids look the same, such as U+200B, U+2060, U+FEFF or a tag character.
+
+The other Unicode format characters are accepted, among them U+200C, U+200D and U+00AD, which some scripts and emoji
+sequences need; `escapedForLog()` still escapes them in the logs. OCPP 2.0.1 types the identity as an
+`identifierString` (OCPP-J Part 4 §3.1.1), whose character set (Part 2 §2.1.4) excludes all of them, but OCPP 1.x
+states no character set: the server refuses the same characters whatever the version.
 
 With the `toolkit` module, the acceptance is evaluated once per distinct `fn` function instance per handshake: the
 actions registered with the same instance share one evaluation, while two different instances, even with the same
