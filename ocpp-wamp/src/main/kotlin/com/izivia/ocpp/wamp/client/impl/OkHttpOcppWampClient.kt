@@ -223,6 +223,8 @@ class OkHttpOcppWampClient(
             }
 
             override fun onMessage(webSocket: WebSocket, text: String) {
+                // the connection it came on is over: nothing is handled nor answered on its behalf
+                if (isStale("message")) return
                 onMessage(text)
             }
 

@@ -18,9 +18,11 @@ import org.slf4j.LoggerFactory
 import strikt.api.expectThat
 import strikt.api.expectThrows
 import strikt.assertions.isA
+import strikt.assertions.isEmpty
 import strikt.assertions.isEqualTo
 import strikt.assertions.isFalse
 import strikt.assertions.isTrue
+import java.io.DataInputStream
 import java.io.IOException
 import java.net.ConnectException
 import java.net.ServerSocket
@@ -28,6 +30,7 @@ import java.net.Socket
 import java.security.MessageDigest
 import java.util.Base64
 import java.util.concurrent.CompletableFuture
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.TimeUnit
@@ -392,6 +395,49 @@ class OkHttpOcppWampClientConnectionFailureTest {
     }
 
     @Test
+    fun `should neither handle nor answer a message received on a stale socket`() {
+        ServerSocket(0).use { server ->
+            val previous = CompletableFuture<Socket>()
+            val next = CompletableFuture<Socket>()
+            val serving = thread {
+                runCatching {
+                    previous.complete(server.accept().also { upgrade(it) })
+                    next.complete(server.accept().also { upgrade(it) })
+                }
+            }
+            val client = newClient(autoReconnect = false, target = targetOf(server))
+            val handled = CopyOnWriteArrayList<String>()
+            client.onAction { _, msg ->
+                handled += msg.msgId
+                WampMessage.CallResult(msg.msgId, "{}")
+            }
+            val ignored = CountDownLatch(1)
+
+            withClientLogs({ if ("message of a stale web socket ignored" in it) ignored.countDown() }) {
+                try {
+                    client.connect()
+                    client.close()
+                    client.connect()
+
+                    sendText(previous.get(5, TimeUnit.SECONDS), """[2,"msg-stale","Heartbeat",{}]""")
+                    expectThat(awaitUntil { ignored.count == 0L || handled.isNotEmpty() }).isTrue()
+                    expectThat(handled).isEmpty()
+
+                    // the first answer on the current connection is the one to its own call
+                    val current = next.get(5, TimeUnit.SECONDS)
+                    sendText(current, """[2,"msg-current","Heartbeat",{}]""")
+                    expectThat(readText(current)).isEqualTo("""[3,"msg-current",{}]""")
+                } finally {
+                    client.close()
+                    previous.getNow(null)?.close()
+                    next.getNow(null)?.close()
+                    serving.join(5_000)
+                }
+            }
+        }
+    }
+
+    @Test
     fun `should not reconnect when closed during a reconnection attempt`() {
         ServerSocket(0).use { server ->
             val established = CompletableFuture<Socket>()
@@ -467,6 +513,26 @@ class OkHttpOcppWampClientConnectionFailureTest {
             logger.level = previousLevel
             appender.stop()
         }
+    }
+
+    /** Sends [text], of 125 bytes at most, as one unmasked frame, as a server does. */
+    private fun sendText(socket: Socket, text: String) {
+        val payload = text.toByteArray()
+        socket.getOutputStream().apply {
+            write(byteArrayOf(0x81.toByte(), payload.size.toByte()) + payload)
+            flush()
+        }
+    }
+
+    /** Reads one frame of a client, masked and of 125 bytes at most. */
+    private fun readText(socket: Socket): String {
+        socket.soTimeout = 5_000
+        val input = DataInputStream(socket.getInputStream())
+        input.readByte()
+        val payload = ByteArray(input.readByte().toInt() and 0x7F)
+        val mask = ByteArray(4).also { input.readFully(it) }
+        input.readFully(payload)
+        return String(ByteArray(payload.size) { (payload[it].toInt() xor mask[it % 4].toInt()).toByte() })
     }
 
     /**
