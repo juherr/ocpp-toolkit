@@ -89,14 +89,14 @@ class UndertowWebSocketCallBack(private val ws: WsHandler) : WebSocketConnection
 
             override fun closeWithoutWaiting(status: WsStatus) {
                 logger.info("$logContext - closing websocket without waiting for the peer: WsStatus ${status.logged()}")
-                WebSockets.sendClose(status.code, status.description, channel, object : WebSocketCallback<Void> {
-                    override fun complete(channel: WebSocketChannel, context: Void?) = IoUtils.safeClose(channel)
+                closeOnceFlushed(this::schedule, { IoUtils.safeClose(channel) }) { flushEnded ->
+                    WebSockets.sendClose(status.code, status.description, channel, object : WebSocketCallback<Void> {
+                        override fun complete(channel: WebSocketChannel, context: Void?) = flushEnded()
 
-                    override fun onError(channel: WebSocketChannel, context: Void?, throwable: Throwable) =
-                        IoUtils.safeClose(channel)
-                })
-                // closing twice is harmless: whichever of the flush and the backstop comes first closes the channel
-                schedule(CLOSE_FLUSH_TIMEOUT_MILLIS) { IoUtils.safeClose(channel) }
+                        override fun onError(channel: WebSocketChannel, context: Void?, throwable: Throwable) =
+                            flushEnded()
+                    })
+                }
             }
 
             fun triggerInboundFrame() = inboundFrameHandlers.forEach { it() }
@@ -211,6 +211,24 @@ private const val MAX_LOGGED_PATH = 256
  * connection staying registered meanwhile.
  */
 internal const val CLOSE_FLUSH_TIMEOUT_MILLIS = 5_000L
+
+/**
+ * Sends a close with [sendClose], which calls the function it gets once the flush completes or fails, then runs
+ * [closeChannel]. A backstop runs it after [CLOSE_FLUSH_TIMEOUT_MILLIS] when the flush has not ended by then, or never
+ * started because [sendClose] threw; it is cancelled once the flush ends. Closing twice is harmless.
+ */
+internal fun closeOnceFlushed(
+    schedule: (Long, () -> Unit) -> ScheduledTask,
+    closeChannel: () -> Unit,
+    sendClose: (flushEnded: () -> Unit) -> Unit
+) {
+    // scheduled first: the flush may end before the send returns
+    val backstop = schedule(CLOSE_FLUSH_TIMEOUT_MILLIS, closeChannel)
+    sendClose {
+        backstop.cancel()
+        closeChannel()
+    }
+}
 
 fun requiresWebSocketUpgrade(): (HttpServerExchange) -> Boolean = { httpServerExchange ->
     val containsValidConnectionHeader = httpServerExchange.requestHeaders["Connection"]

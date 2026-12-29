@@ -12,6 +12,7 @@ import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import strikt.api.expectThat
+import strikt.api.expectThrows
 import strikt.assertions.isEqualTo
 import strikt.assertions.isFalse
 import strikt.assertions.isGreaterThanOrEqualTo
@@ -137,6 +138,61 @@ class UndertowWebSocketCallBackControlFramesTest {
 
         expectThat(closed.await(5, TimeUnit.SECONDS)).isTrue()
         runWithTimeout { expectThat(station.closeCode.get()).isNotNull().isEqualTo(1001) }
+    }
+
+    @Test
+    fun `should cancel the backstop of a close once its flush ends`() {
+        val close = FlushedClose()
+
+        closeOnceFlushed(close::schedule, close::closeChannel) { flushEnded -> close.flushEnded = flushEnded }
+        expectThat(close.backstopDelay).isEqualTo(CLOSE_FLUSH_TIMEOUT_MILLIS)
+        expectThat(close.channelClosed).isFalse()
+        close.flushEnded()
+
+        expectThat(close.channelClosed).isTrue()
+        expectThat(close.backstopCancelled).isTrue()
+    }
+
+    @Test
+    fun `should cancel the backstop of a close whose flush ends before the send returns`() {
+        val close = FlushedClose()
+
+        closeOnceFlushed(close::schedule, close::closeChannel) { flushEnded -> flushEnded() }
+
+        expectThat(close.channelClosed).isTrue()
+        expectThat(close.backstopCancelled).isTrue()
+    }
+
+    @Test
+    fun `should close the channel by the backstop when the close cannot be sent`() {
+        val close = FlushedClose()
+
+        expectThrows<IllegalStateException> {
+            closeOnceFlushed(close::schedule, close::closeChannel) { throw IllegalStateException("cannot send") }
+        }
+        expectThat(close.backstopCancelled).isFalse()
+        close.runBackstop()
+
+        expectThat(close.channelClosed).isTrue()
+    }
+
+    /** The timer and the channel of a close, its flush ending when the test says so. */
+    private class FlushedClose {
+        var backstopDelay: Long? = null
+        var backstopCancelled = false
+        var channelClosed = false
+        var flushEnded: () -> Unit = {}
+        lateinit var runBackstop: () -> Unit
+
+        fun schedule(delayMillis: Long, task: () -> Unit): ScheduledTask {
+            backstopDelay = delayMillis
+            runBackstop = task
+            return ScheduledTask { backstopCancelled = true }
+        }
+
+        fun closeChannel() {
+            channelClosed = true
+        }
     }
 
     private fun socket() = sockets.get(5, TimeUnit.SECONDS)
