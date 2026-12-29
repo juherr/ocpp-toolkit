@@ -476,8 +476,9 @@ Over SOAP, each request is a POST to `/<path>/<action>/<id>`, and `fn` (or the `
 `OcppSoapServerTransport.receiveMessage`) decides on that URL `<id>`. The identity is case-insensitive: OCPP 2.0.1
 types it as `identifierString`, "a case-insensitive dataType" (Part 2 §2.1.4). So:
 
-- `fn` receives the URL id lowercased (`String.lowercase()`), whatever the case the station sent: compare it with
-  lowercased ids;
+- `fn` receives the URL id lowercased (`String.lowercase()`), whatever the case the station sent. Earlier versions
+  passed it as sent: an `fn` keyed by mixed- or upper-case ids now refuses its stations, with a 404. Key it by
+  lowercased ids instead. The warning logged for such a refusal gives the lowercased id `fn` received;
 - the `chargeBoxIdentity` header of the envelope must name the same station as the URL, ignoring case. A request whose
   header differs, or lacks it, is refused before any handler runs, with an HTTP 400 and the SOAP fault `Sender`
   `IdentityMismatch` ("Sender sent the wrong identity value", OCPP-S 1.6 §4). An `OcppErrorListener` receives a

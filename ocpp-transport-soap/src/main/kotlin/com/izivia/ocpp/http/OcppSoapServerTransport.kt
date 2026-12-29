@@ -141,10 +141,17 @@ class OcppSoapServerTransport private constructor(
         val acceptingHandler = handlers.firstOrNull { it.accept(canonicalOcppId) }
         acceptingHandler?.answer(message)
             ?: Response(NOT_FOUND).also {
+                // an accept keyed by mixed-case ids refuses its stations: the line tells which id it was given
+                val lowercasedIdHint =
+                    if (acceptingHandler == null && handlers.isNotEmpty() && canonicalOcppId != ocppId) {
+                        " - accept received the lowercased id ${canonicalOcppId.escapedForLog()}"
+                    } else {
+                        ""
+                    }
                 // the payload and the header values may hold an id tag or a credential: metadata only
                 logger.warn(
                     "[${ocppId.escapedForLog()}] no action handler found for ${action.escapedForLog()}" +
-                        " - payload length=${message.payload.length}"
+                        " - payload length=${message.payload.length}$lowercasedIdHint"
                 )
                 // anyone can reach this route: a refused charging station must not produce events about its chosen id
                 if (acceptingHandler != null) {
