@@ -1,5 +1,9 @@
 package com.izivia.ocpp.http.test
 
+import ch.qos.logback.classic.Level
+import ch.qos.logback.classic.Logger
+import ch.qos.logback.classic.spi.ILoggingEvent
+import ch.qos.logback.core.read.ListAppender
 import com.izivia.ocpp.core16.model.heartbeat.HeartbeatReq
 import com.izivia.ocpp.core16.model.heartbeat.HeartbeatResp
 import com.izivia.ocpp.http.OcppSoapServerTransport
@@ -21,13 +25,17 @@ import org.http4k.core.Status.Companion.BAD_REQUEST
 import org.http4k.core.Status.Companion.NOT_FOUND
 import org.http4k.core.Status.Companion.OK
 import org.junit.jupiter.api.Test
+import org.slf4j.LoggerFactory
 import strikt.api.expectThat
+import strikt.assertions.contains
 import strikt.assertions.containsExactly
+import strikt.assertions.endsWith
 import strikt.assertions.isA
 import strikt.assertions.isEmpty
 import strikt.assertions.isEqualTo
 import strikt.assertions.isNull
 import strikt.assertions.single
+import strikt.assertions.startsWith
 import java.net.ServerSocket
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.time.Instant
@@ -93,6 +101,74 @@ class OcppSoapServerIdentityTest {
     }
 
     @Test
+    fun `should refuse a request without a charge box identity when the url one is the parser's replacement`() {
+        listOf("undefined", "Undefined").forEach { urlOcppId ->
+            val run = exchange(urlOcppId = urlOcppId, envelopeOcppId = null)
+
+            expectThat(run.response.status).isEqualTo(BAD_REQUEST)
+            expectThat(Ocpp16SoapParser().parseAnyResponseFromSoap(run.response.bodyString()).payload)
+                .isA<SoapFault>().get { code.subCode.value.value }.isEqualTo("IdentityMismatch")
+            expectThat(run.received).isEmpty()
+            expectThat(run.events).single().and {
+                get { category }.isEqualTo(OcppErrorCategory.PROTOCOL_ERROR)
+                get { ocppId }.isEqualTo(urlOcppId)
+            }
+            expectThat(run.warnings).containsExactly(
+                "[$urlOcppId] refused Heartbeat: the envelope has no chargeBoxIdentity header"
+            )
+        }
+    }
+
+    @Test
+    fun `should hand a request whose identity is the parser's replacement to the handler when the header holds it`() {
+        val run = exchange(urlOcppId = "undefined", envelopeOcppId = "Undefined")
+
+        expectThat(run.response.status).isEqualTo(OK)
+        expectThat(run.received).containsExactly("Undefined")
+        expectThat(run.events).isEmpty()
+    }
+
+    @Test
+    fun `should refuse a request whose charge box identity is empty`() {
+        val run = exchange(urlOcppId = "undefined", envelopeOcppId = "")
+
+        expectThat(run.response.status).isEqualTo(BAD_REQUEST)
+        expectThat(run.received).isEmpty()
+    }
+
+    @Test
+    fun `should log that accept received the lowercased identity when it refuses a mixed-case one`() {
+        val run = exchange(urlOcppId = "Cs1", envelopeOcppId = "Cs1", acceptedIds = setOf("Cs1"))
+
+        expectThat(run.response.status).isEqualTo(NOT_FOUND)
+        expectThat(run.accepted).containsExactly("cs1")
+        expectThat(run.events).isEmpty()
+        expectThat(run.warnings).single()
+            .startsWith("[Cs1] no action handler found for Heartbeat - payload length=")
+            .endsWith(" - accept received the lowercased id cs1")
+    }
+
+    @Test
+    fun `should not mention the lowercased identity when accept refuses one already in lower case`() {
+        val run = exchange(urlOcppId = "cs1", envelopeOcppId = "cs1", acceptedIds = emptySet())
+
+        expectThat(run.response.status).isEqualTo(NOT_FOUND)
+        expectThat(run.warnings).single()
+            .startsWith("[cs1] no action handler found for Heartbeat - payload length=")
+            .not().contains("lowercased")
+    }
+
+    @Test
+    fun `should not mention the lowercased identity when an accepted station calls an unhandled action`() {
+        val run = exchange(urlOcppId = "Cs1", envelopeOcppId = "Cs1", action = "Unknown")
+
+        expectThat(run.response.status).isEqualTo(NOT_FOUND)
+        expectThat(run.warnings).single()
+            .startsWith("[Cs1] no action handler found for Unknown - payload length=")
+            .not().contains("lowercased")
+    }
+
+    @Test
     fun `should give accept the url identity lowercased`() {
         val run = exchange(urlOcppId = "Cs1", envelopeOcppId = "Cs1")
 
@@ -114,14 +190,22 @@ class OcppSoapServerIdentityTest {
         val response: Response,
         val accepted: List<String>,
         val received: List<String>,
-        val events: List<OcppErrorEvent>
+        val events: List<OcppErrorEvent>,
+        /** The messages the transport logged at WARN. */
+        val warnings: List<String>
     )
 
     /**
-     * Sends one Heartbeat through a real server, to the url identity [urlOcppId] (percent-encoded as given), with
-     * [envelopeOcppId] in the `chargeBoxIdentity` header, or no such header when null.
+     * Sends one Heartbeat through a real server, to the url identity [urlOcppId] (percent-encoded as given) and the url
+     * action [action], with [envelopeOcppId] in the `chargeBoxIdentity` header, or no such header when null. `accept`
+     * accepts [acceptedIds], or any id when null.
      */
-    private fun exchange(urlOcppId: String, envelopeOcppId: String?): Run {
+    private fun exchange(
+        urlOcppId: String,
+        envelopeOcppId: String?,
+        action: String = "Heartbeat",
+        acceptedIds: Set<String>? = null
+    ): Run {
         val accepted = CopyOnWriteArrayList<String>()
         val received = CopyOnWriteArrayList<String>()
         val events = CopyOnWriteArrayList<OcppErrorEvent>()
@@ -140,19 +224,24 @@ class OcppSoapServerIdentityTest {
             },
             { ocppId: String ->
                 accepted.add(ocppId)
-                ChargingStationConfig(true, null)
+                ChargingStationConfig(acceptedIds?.contains(ocppId) ?: true, null)
             }
         )
         val port = ServerSocket(0).use { it.localPort }
         val server = transport.asServer(port)
         server.start()
+        val logger = LoggerFactory.getLogger(OcppSoapServerTransport::class.java) as Logger
+        val appender = ListAppender<ILoggingEvent>().apply { start() }
+        logger.addAppender(appender)
         try {
             val response = JavaHttpClient()(
-                Request(Method.POST, "http://127.0.0.1:$port/ocpp/soap/Heartbeat/$urlOcppId")
+                Request(Method.POST, "http://127.0.0.1:$port/ocpp/soap/$action/$urlOcppId")
                     .body(heartbeatEnvelope(envelopeOcppId))
             )
-            return Run(response, accepted.toList(), received.toList(), events.toList())
+            val warnings = appender.list.filter { it.level == Level.WARN }.map { it.formattedMessage }
+            return Run(response, accepted.toList(), received.toList(), events.toList(), warnings)
         } finally {
+            logger.detachAppender(appender)
             server.stop()
         }
     }

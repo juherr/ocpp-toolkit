@@ -476,16 +476,20 @@ Over SOAP, each request is a POST to `/<path>/<action>/<id>`, and `fn` (or the `
 `OcppSoapServerTransport.receiveMessage`) decides on that URL `<id>`. The identity is case-insensitive: OCPP 2.0.1
 types it as `identifierString`, "a case-insensitive dataType" (Part 2 §2.1.4). So:
 
-- `fn` receives the URL id lowercased (`String.lowercase()`), whatever the case the station sent: compare it with
-  lowercased ids;
+- `fn` receives the URL id lowercased (`String.lowercase()`), whatever the case the station sent. Earlier versions
+  passed it as sent: an `fn` keyed by mixed- or upper-case ids now refuses its stations, with a 404. Key it by
+  lowercased ids instead. The warning logged for such a refusal gives the lowercased id `fn` received;
 - the `chargeBoxIdentity` header of the envelope must name the same station as the URL, ignoring case. A request whose
   header differs, or lacks it, is refused before any handler runs, with an HTTP 400 and the SOAP fault `Sender`
   `IdentityMismatch` ("Sender sent the wrong identity value", OCPP-S 1.6 §4). An `OcppErrorListener` receives a
   `PROTOCOL_ERROR` naming the URL id;
 - the handler's `RequestMetadata.chargingStationId` is the `chargeBoxIdentity` as the station sent it.
 
-A URL id holding a control character, a Unicode line or paragraph separator or a Unicode format character (such as
-U+202E), once percent-decoded, is answered with a 404 before `fn` is called: no OCPP identity holds one.
+A URL id holding a control character, a Unicode line or paragraph separator, a bidirectional control (such as U+202E)
+or an invisible character used for spoofing (such as U+200B or U+FEFF), once percent-decoded, is answered with a 404
+before `fn` is called: they only serve to forge a log line or to pass one id off as another. The other Unicode format
+characters, among them U+200C, U+200D and U+00AD, are accepted, since some scripts and emoji sequences need them and
+OCPP 1.x states no character set. The toolkit's own logs escape them all.
 
 ### Charging station authentication
 
