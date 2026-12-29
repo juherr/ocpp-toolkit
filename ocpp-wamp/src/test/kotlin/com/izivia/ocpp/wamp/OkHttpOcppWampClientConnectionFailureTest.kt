@@ -157,18 +157,21 @@ class OkHttpOcppWampClientConnectionFailureTest {
             client.close()
             val listener = RecordingListener()
             client.connect(listener)
+            val ignored = CountDownLatch(1)
 
-            try {
-                // the previous socket fails only now, while the next connection is open
-                previous.get(5, TimeUnit.SECONDS).close()
-                Thread.sleep(500)
+            withClientLogs({ if ("failure of a stale web socket ignored" in it) ignored.countDown() }) {
+                try {
+                    // the previous socket fails only now, while the next connection is open
+                    previous.get(5, TimeUnit.SECONDS).close()
+                    expectThat(ignored.await(5, TimeUnit.SECONDS)).isTrue()
 
-                expectThat(client.state).isEqualTo(ConnectionState.CONNECTED)
-                expectThat(listener.losses.get()).isEqualTo(0)
-            } finally {
-                client.close()
-                server.close()
-                serving.join(5_000)
+                    expectThat(client.state).isEqualTo(ConnectionState.CONNECTED)
+                    expectThat(listener.losses.get()).isEqualTo(0)
+                } finally {
+                    client.close()
+                    server.close()
+                    serving.join(5_000)
+                }
             }
         }
     }
