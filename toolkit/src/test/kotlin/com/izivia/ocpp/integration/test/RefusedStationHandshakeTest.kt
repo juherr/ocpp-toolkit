@@ -101,17 +101,31 @@ class RefusedStationHandshakeTest {
     }
 
     @Test
-    fun `a station id holding a control character or a line separator is refused with 404 before accept`() {
+    fun `a station id holding a control, separator or bidirectional character is refused with 404 before accept`() {
         val server = csms(listOf(websocketSetting))
         server.start()
 
         try {
-            // CR LF, DEL and U+2028, percent-encoded in the url
-            listOf("CS1%0D%0AFAKE", "CS1%7F", "CS1%E2%80%A8").forEach { ocppId ->
+            // CR LF, DEL, U+2028 and U+202E (right-to-left override), percent-encoded in the url
+            listOf("CS1%0D%0AFAKE", "CS1%7F", "CS1%E2%80%A8", "CS1%E2%80%AE01").forEach { ocppId ->
                 expectThat(handshakeStatus(ocppId)).describedAs("handshake of $ocppId").isEqualTo(404)
             }
             expectThat(asked).isEmpty()
             expectThat(connected).isEmpty()
+        } finally {
+            server.stop()
+        }
+    }
+
+    @Test
+    fun `a station id holding a zero width non-joiner reaches accept and connects`() {
+        val server = csms(listOf(websocketSetting))
+        server.start()
+
+        try {
+            // U+200C, percent-encoded in the url
+            expectThat(handshakeStatus("ACCEPTED%E2%80%8C01")).isEqualTo(101)
+            expectThat(asked.toSet()).isEqualTo(setOf("accepted\u200C01"))
         } finally {
             server.stop()
         }
@@ -149,7 +163,7 @@ class RefusedStationHandshakeTest {
             // the WebSocket admission passes the lowercased id, the SOAP transport the id as sent
             fn = {
                 asked += it
-                ChargingStationConfig(acceptConnection = it.equals("ACCEPTED", ignoreCase = true), soapUrl = null)
+                ChargingStationConfig(acceptConnection = it.startsWith("ACCEPTED", ignoreCase = true), soapUrl = null)
             }
         )
     }
