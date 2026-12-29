@@ -74,10 +74,9 @@ open class OcppWampServerSettings(
      *
      * An override runs the calls on an executor of its own: [maxConcurrentCalls] and [maxQueuedCalls] no longer
      * apply, [maxCallsPerStation] still does, and the executor is the caller's to shut down, as the server never does.
-     * Returning
-     * `super.buildCallsExecutor()` unchanged keeps the default executor, which the server still shuts down; wrapping
-     * it makes the caller its owner. An executor that throws at submission makes the server answer and report the
-     * call as rejected.
+     * Returning `super.buildCallsExecutor()` unchanged keeps the default executor, which the server still shuts
+     * down; wrapping it makes the caller its owner. An executor that throws at submission makes the server answer
+     * and report the call as rejected.
      */
     open fun buildCallsExecutor(): Executor = ToolkitOwnedExecutor(maxConcurrentCalls, maxQueuedCalls)
 }

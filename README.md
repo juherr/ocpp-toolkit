@@ -413,8 +413,9 @@ answer for them. The calls still running a second after the connections are clos
 executor is left as it is: nothing is dropped from it.
 
 Override `buildCallsExecutor()` to run the calls on an executor of your own. `maxConcurrentCalls` and `maxQueuedCalls`
-are then ignored, `maxCallsPerStation` still applies, and the executor is yours to shut down: the server never shuts it down. An override returning
-`super.buildCallsExecutor()` as is keeps the default executor, which the server still shuts down.
+are then ignored, `maxCallsPerStation` still applies, and the executor is yours to shut down: the server never shuts
+it down. An override returning `super.buildCallsExecutor()` as is keeps the default executor, which the server still
+shuts down.
 
 ### WebSocket events
 
