@@ -710,7 +710,8 @@ run is answered with `[4,"<messageId>","InternalError","Internal error",{}]`, so
 for its timeout before its next call. The answer never carries the exception: the listener receives it as `cause`. A
 response that fails while being sent is not answered again. A call beyond the `maxCallsPerStation` of its station is
 answered and reported the same way, as a `TRANSPORT_ERROR` whose `cause` is a `StationCallLimitExceededException`: a
-station that does not wait for its answers, not a saturated server (see [Inbound CALL execution](#inbound-call-execution)).
+station that does not wait for its answers, not a saturated server (see
+[Inbound CALL execution](#inbound-call-execution)).
 
 Each failure produces one event. Only `category` is always set: a message that cannot be parsed has no `messageId` nor
 `action`, for instance. A network failure is not an event: a charging station that disconnects, even while a response
