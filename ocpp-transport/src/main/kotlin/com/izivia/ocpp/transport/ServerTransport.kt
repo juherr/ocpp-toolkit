@@ -28,7 +28,9 @@ interface ServerTransport {
      * The default implementation does nothing, for transports without connections to refuse; a transport that wraps
      * another one must delegate it.
      */
-    fun refuseNewConnections() {}
+    fun refuseNewConnections() {
+        // nothing by default: no connection to refuse
+    }
 
     /**
      * Gracefully shuts the transport down: stop accepting connections and calls, then wait for
@@ -39,7 +41,9 @@ interface ServerTransport {
      *
      * The default implementation does nothing, for transports with no pending call to drain.
      */
-    fun shutdown() {}
+    fun shutdown() {
+        // nothing by default: no pending call to drain
+    }
 
 }
 
