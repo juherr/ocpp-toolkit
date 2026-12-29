@@ -385,14 +385,105 @@ class OkHttpOcppWampClientConnectionFailureTest {
 
                 // the server ends the closing handshake: a close frame with the status 1000
                 accepted.get(5, TimeUnit.SECONDS).use { socket ->
-                    socket.getOutputStream().apply {
-                        write(byteArrayOf(0x88.toByte(), 2, 0x03, 0xE8.toByte()))
-                        flush()
-                    }
+                    sendClose(socket, 1000)
                     expectThat(ignored.await(5, TimeUnit.SECONDS)).isTrue()
                 }
                 expectThat(warned.count).isEqualTo(1)
                 serving.join(5_000)
+            }
+        }
+    }
+
+    @Test
+    fun `should report a connection lost when the server closes with going away`() {
+        ServerSocket(0).use { server ->
+            val accepted = CompletableFuture<Socket>()
+            val serving = thread {
+                runCatching { accepted.complete(server.accept().also { upgrade(it) }) }
+                    .onFailure { accepted.completeExceptionally(it) }
+            }
+            val listener = RecordingListener()
+            val client = newClient(autoReconnect = false, target = targetOf(server))
+            client.connect(listener)
+
+            accepted.get(5, TimeUnit.SECONDS).use { socket ->
+                sendClose(socket, 1001)
+
+                expectThat(listener.lost.await(5, TimeUnit.SECONDS)).isTrue()
+                expectThat(client.state).isEqualTo(ConnectionState.DISCONNECTED)
+            }
+            serving.join(5_000)
+            expectThat(listener.losses.get()).isEqualTo(1)
+            expectThat(listener.failures.get()).isEqualTo(0)
+        }
+    }
+
+    @Test
+    fun `should reconnect when the server closes with going away`() {
+        ServerSocket(0).use { server ->
+            val previous = CompletableFuture<Socket>()
+            val next = CompletableFuture<Socket>()
+            val serving = thread {
+                runCatching {
+                    previous.complete(server.accept().also { upgrade(it) })
+                    next.complete(server.accept().also { upgrade(it) })
+                }
+            }
+            val listener = RecordingListener()
+            val client = newClient(autoReconnect = true, target = targetOf(server))
+            client.connect(listener)
+            try {
+                expectThat(listener.connected.await(5, TimeUnit.SECONDS)).isTrue()
+
+                sendClose(previous.get(5, TimeUnit.SECONDS), 1001)
+
+                expectThat(awaitUntil { next.isDone && client.state == ConnectionState.CONNECTED }).isTrue()
+                expectThat(listener.losses.get()).isEqualTo(1)
+            } finally {
+                client.close()
+                previous.getNow(null)?.close()
+                next.getNow(null)?.close()
+                server.close()
+                serving.join(5_000)
+            }
+        }
+    }
+
+    @Test
+    fun `should not report a connection lost when a replaced socket is closed with going away`() {
+        ServerSocket(0).use { server ->
+            val previous = CompletableFuture<Socket>()
+            val next = CompletableFuture<Socket>()
+            val serving = thread {
+                runCatching {
+                    previous.complete(server.accept().also { upgrade(it) })
+                    next.complete(server.accept().also { upgrade(it) })
+                }
+            }
+            val previousListener = RecordingListener()
+            val listener = RecordingListener()
+            val client = newClient(autoReconnect = false, target = targetOf(server))
+            val ignored = CountDownLatch(1)
+
+            // the end of the close, which OkHttp reports once it is done with the closing
+            withClientLogs({ if ("close of a stale web socket ignored" in it) ignored.countDown() }) {
+                try {
+                    client.connect(previousListener)
+                    client.close()
+                    client.connect(listener)
+
+                    sendClose(previous.get(5, TimeUnit.SECONDS), 1001)
+
+                    expectThat(ignored.await(5, TimeUnit.SECONDS)).isTrue()
+                    expectThat(client.state).isEqualTo(ConnectionState.CONNECTED)
+                    expectThat(previousListener.losses.get()).isEqualTo(0)
+                    expectThat(listener.losses.get()).isEqualTo(0)
+                } finally {
+                    client.close()
+                    previous.getNow(null)?.close()
+                    next.getNow(null)?.close()
+                    serving.join(5_000)
+                }
             }
         }
     }
@@ -523,6 +614,14 @@ class OkHttpOcppWampClientConnectionFailureTest {
         val payload = text.toByteArray()
         socket.getOutputStream().apply {
             write(byteArrayOf(0x81.toByte(), payload.size.toByte()) + payload)
+            flush()
+        }
+    }
+
+    /** Sends a close frame with the status [code] and no reason, unmasked, as a server does. */
+    private fun sendClose(socket: Socket, code: Int) {
+        socket.getOutputStream().apply {
+            write(byteArrayOf(0x88.toByte(), 2, (code shr 8).toByte(), code.toByte()))
             flush()
         }
     }

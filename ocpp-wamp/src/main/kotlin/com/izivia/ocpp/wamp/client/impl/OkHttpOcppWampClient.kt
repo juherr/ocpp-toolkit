@@ -235,10 +235,6 @@ class OkHttpOcppWampClient(
                 val previousState = synchronized(socketLock) {
                     if (isStale("closing")) return
                     logger.warn("[$ocppId] web socket closing $code $loggableReason - state = $connectionState")
-                    if (code == CLEANUP_CLOSURE_STATUS) {
-                        logger.info("[$ocppId] connection closed to $loggableServerUri due to reconnection")
-                        return
-                    }
                     connectionState.also { dropConnection() }
                 }
                 val closed = IOException("[$debugContext] websocket closed: code=$code; reason=$loggableReason")
