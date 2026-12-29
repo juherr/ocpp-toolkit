@@ -60,8 +60,9 @@ import kotlin.reflect.KClass
  *   the URL identity;
  * - the handler's [RequestMetadata.chargingStationId] is the `chargeBoxIdentity` as sent.
  *
- * A URL identity holding a character no OCPP identity may contain
- * ([hasForbiddenIdentityCharacter]) is answered 404 before `accept` is called.
+ * A URL identity holding a control character, a Unicode line or paragraph separator, a bidirectional
+ * control or an invisible character used for spoofing ([hasForbiddenIdentityCharacter]) is answered
+ * 404 before `accept` is called. The other Unicode format characters, such as U+200D, are accepted.
  */
 class OcppSoapServerTransport private constructor(
     private val ocppVersion: OcppVersion,
