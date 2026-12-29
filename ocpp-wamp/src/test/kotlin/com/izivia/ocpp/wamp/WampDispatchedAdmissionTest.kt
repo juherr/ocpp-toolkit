@@ -37,6 +37,7 @@ import strikt.assertions.all
 import strikt.assertions.isEmpty
 import strikt.assertions.isA
 import strikt.assertions.isEqualTo
+import strikt.assertions.isFalse
 import strikt.assertions.isNotEqualTo
 import strikt.assertions.isSuccess
 import strikt.assertions.isTrue
@@ -437,6 +438,51 @@ class WampDispatchedAdmissionTest {
         } finally {
             gate.release.countDown()
             server.stop()
+        }
+    }
+
+    // 30 days of milliseconds overflow Undertow's Integer into a negative bound, which would interrupt at once
+    @Test
+    fun `shutdown timeout past the maximum of Undertow is capped and still waits for a running admission`() {
+        val gate = hold("CS1")
+        val server = start(
+            AdmissionExecution.Dispatched(maxConcurrent = 1, timeout = Duration.ofSeconds(10)),
+            shutdownTimeout = Duration.ofDays(30),
+        )
+
+        try {
+            val pending = handshakeAsync("CS1")
+            awaitOrFail(gate.entered, "admission of CS1 started")
+
+            val stopping = CompletableFuture<Thread>()
+            val stop = CompletableFuture.runAsync({
+                stopping.complete(Thread.currentThread())
+                server.stop()
+            }, pool)
+            awaitWaitingForWorkerPool(stopping.get(5, SECONDS), stop)
+            expectThat(stop.isDone).describedAs("stop() returned while the admission of CS1 runs").isFalse()
+            gate.release.countDown()
+            stop.get(5, SECONDS)
+
+            expect {
+                that(gate.interrupted.count).describedAs("admissions not interrupted").isEqualTo(1)
+                that(pending.get(5, SECONDS).status).isNotEqualTo(101)
+            }
+        } finally {
+            gate.release.countDown()
+            server.stop()
+        }
+    }
+
+    // returns once [stopping] is parked in the wait for the worker pool, or [stop] is over; fails after 5 s
+    private fun awaitWaitingForWorkerPool(stopping: Thread, stop: CompletableFuture<Void>) {
+        val deadline = System.nanoTime() + SECONDS.toNanos(5)
+        while (!stop.isDone) {
+            val waiting = stopping.state == Thread.State.TIMED_WAITING &&
+                stopping.stackTrace.any { it.methodName == "awaitTermination" }
+            if (waiting) return
+            check(System.nanoTime() < deadline) { "stop() neither waits for the worker pool nor returns within 5 s" }
+            Thread.sleep(10)
         }
     }
 
