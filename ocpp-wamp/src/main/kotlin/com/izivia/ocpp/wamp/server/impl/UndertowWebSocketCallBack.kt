@@ -72,7 +72,16 @@ class UndertowWebSocketCallBack(private val ws: WsHandler) : WebSocketConnection
                 inboundFrameHandlers.add(fn)
             }
 
-            override fun sendPing() = WebSockets.sendPing(ByteBuffer.allocate(0), channel, null)
+            override fun sendPing() =
+                WebSockets.sendPing(ByteBuffer.allocate(0), channel, object : WebSocketCallback<Void> {
+                    override fun complete(channel: WebSocketChannel, context: Void?) = Unit
+
+                    // a channel closing or broken: closed, as Undertow does without a callback, but not silently
+                    override fun onError(channel: WebSocketChannel, context: Void?, throwable: Throwable) {
+                        logger.warn("$logContext - ping not sent: ${throwable.javaClass.name}")
+                        IoUtils.safeClose(channel)
+                    }
+                })
 
             override fun schedule(delayMillis: Long, task: () -> Unit): ScheduledTask =
                 try {

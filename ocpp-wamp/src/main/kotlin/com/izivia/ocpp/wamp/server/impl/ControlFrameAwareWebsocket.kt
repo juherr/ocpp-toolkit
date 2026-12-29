@@ -13,11 +13,12 @@ internal interface ControlFrameAwareWebsocket {
 
     /**
      * Calls [fn] for every inbound text, binary, Ping and Pong frame, on the connection's I/O thread, before any
-     * other handler of that frame, so that a failing handler does not hide it.
+     * other handler of that frame, so that a failing handler does not hide it. A message, fragmented or not, is
+     * notified once, when it is received whole: Undertow buffers it without telling its listener.
      */
     fun onInboundFrame(fn: () -> Unit)
 
-    /** Sends a Ping frame with an empty payload. */
+    /** Sends a Ping frame with an empty payload. A channel that can no longer send it is closed. */
     fun sendPing()
 
     /**

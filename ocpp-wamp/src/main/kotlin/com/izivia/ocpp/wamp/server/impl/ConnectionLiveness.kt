@@ -15,6 +15,7 @@ internal class ConnectionLiveness(
     private val ws: ControlFrameAwareWebsocket,
     private val pingIntervalInMs: Long,
     private val pongTimeoutInMs: Long,
+    private val onPingFailure: (Exception) -> Unit,
     private val onTimeout: () -> Unit
 ) {
     // a count rather than a flag: each Ping compares with the count it was sent at, so that the checks of successive
@@ -45,7 +46,12 @@ internal class ConnectionLiveness(
                 ws.closeWithoutWaiting(PING_TIMEOUT)
             }
         }
-        ws.sendPing()
+        // last, and never rethrown: the next Ping and the check of this one are scheduled whatever happens to it
+        try {
+            ws.sendPing()
+        } catch (e: Exception) {
+            onPingFailure(e)
+        }
     }
 
     // a task scheduled while stop runs is cancelled by the check that follows its registration

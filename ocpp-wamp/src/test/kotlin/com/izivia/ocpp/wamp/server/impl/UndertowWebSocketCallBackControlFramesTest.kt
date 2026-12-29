@@ -1,23 +1,31 @@
 package com.izivia.ocpp.wamp.server.impl
 
+import ch.qos.logback.classic.Level
+import ch.qos.logback.classic.Logger
+import ch.qos.logback.classic.spi.ILoggingEvent
+import ch.qos.logback.core.read.ListAppender
 import com.izivia.ocpp.OcppVersion.OCPP_1_6
 import com.izivia.ocpp.wamp.getFreePort
 import com.izivia.ocpp.wamp.runWithTimeout
 import org.http4k.core.PolyHandler
 import org.http4k.server.Http4kServer
 import org.http4k.server.asServer
+import org.http4k.websocket.Websocket
 import org.http4k.websocket.WsResponse
 import org.http4k.websocket.WsStatus
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
+import org.slf4j.LoggerFactory
 import strikt.api.expectThat
 import strikt.api.expectThrows
+import strikt.assertions.contains
 import strikt.assertions.isEqualTo
 import strikt.assertions.isFalse
 import strikt.assertions.isGreaterThanOrEqualTo
 import strikt.assertions.isNotNull
 import strikt.assertions.isTrue
+import strikt.assertions.single
 import java.net.URI
 import java.net.http.HttpClient
 import java.net.http.WebSocket
@@ -138,6 +146,29 @@ class UndertowWebSocketCallBackControlFramesTest {
 
         expectThat(closed.await(5, TimeUnit.SECONDS)).isTrue()
         runWithTimeout { expectThat(station.closeCode.get()).isNotNull().isEqualTo(1001) }
+    }
+
+    @Test
+    fun `should log a ping the closing channel refuses and close the channel`() {
+        val station = connect(answersClose = false)
+        (socket() as Websocket).close(WsStatus(1000, "bye"))
+        runWithTimeout { expectThat(station.closeCode.get()).isEqualTo(1000) }
+        expectThat(closed.count).isEqualTo(1)
+
+        val logger = LoggerFactory.getLogger(UndertowWebSocketCallBack::class.java) as Logger
+        val appender = ListAppender<ILoggingEvent>().apply { start() }
+        logger.addAppender(appender)
+        try {
+            socket().sendPing()
+        } finally {
+            logger.detachAppender(appender)
+        }
+
+        expectThat(closed.await(5, TimeUnit.SECONDS)).isTrue()
+        expectThat(appender.list.filter { "ping not sent" in it.formattedMessage }).single().and {
+            get { level }.isEqualTo(Level.WARN)
+            get { formattedMessage }.contains("/ws/CS1").contains("IOException")
+        }
     }
 
     @Test

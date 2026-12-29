@@ -1,5 +1,10 @@
 package com.izivia.ocpp.wamp.server.impl
 
+import ch.qos.logback.classic.Level
+import ch.qos.logback.classic.Logger
+import ch.qos.logback.classic.spi.ILoggingEvent
+import ch.qos.logback.classic.spi.ThrowableProxyUtil
+import ch.qos.logback.core.read.ListAppender
 import com.izivia.ocpp.OcppVersion.OCPP_1_6
 import com.izivia.ocpp.wamp.messages.WampMessage
 import com.izivia.ocpp.wamp.messages.WampMessageMeta
@@ -12,6 +17,7 @@ import org.http4k.websocket.WsHandler
 import org.http4k.websocket.WsMessage
 import org.http4k.websocket.WsStatus
 import org.junit.jupiter.api.Test
+import org.slf4j.LoggerFactory
 import strikt.api.expectCatching
 import strikt.api.expectThat
 import strikt.api.expectThrows
@@ -593,6 +599,38 @@ class OcppWampServerAppConnectionsTest {
     }
 
     @Test
+    fun `should log a ping that fails and go on checking the connection`() {
+        val socket = connectPinged("CS1")
+        socket.pingFailure = IllegalStateException("closing: peer text")
+
+        val warnings = warningsOf { socket.advanceBy(1_000) }
+
+        expectThat(warnings).single().and {
+            get { formattedMessage }.contains("[CS1]").contains("ping not sent: java.lang.IllegalStateException")
+            get { formattedMessage + ThrowableProxyUtil.asString(throwableProxy) }.not().contains("peer text")
+        }
+        // the ping that follows is still sent, and the silence after it still closes the connection
+        socket.receivePong()
+        socket.pingFailure = null
+        socket.advanceBy(1_000)
+        expectThat(socket.sentPings).isEqualTo(2)
+        expectThat(socket.closedWith).isNull()
+        socket.advanceBy(300)
+        expectThat(socket.closedWith).isNotNull().get { code }.isEqualTo(1001)
+    }
+
+    @Test
+    fun `should close a silent connection whose ping failed`() {
+        val socket = connectPinged("CS1")
+        socket.pingFailure = IllegalStateException("closing")
+
+        socket.advanceBy(1_300)
+
+        expectThat(socket.closedWith).isNotNull().get { code }.isEqualTo(1001)
+        expectThat(closeEvents).containsExactly("CS1")
+    }
+
+    @Test
     fun `should stop pinging a replaced connection`() {
         val previous = connectPinged("CS1")
         previous.advanceBy(1_000)
@@ -730,6 +768,19 @@ class OcppWampServerAppConnectionsTest {
         }
     }
 
+    /** The warnings the server logs while [block] runs. */
+    private fun warningsOf(block: () -> Unit): List<ILoggingEvent> {
+        val logger = LoggerFactory.getLogger("com.izivia.ocpp.wamp.server") as Logger
+        val appender = ListAppender<ILoggingEvent>().apply { start() }
+        logger.addAppender(appender)
+        try {
+            block()
+        } finally {
+            logger.detachAppender(appender)
+        }
+        return appender.list.filter { it.level == Level.WARN }
+    }
+
     /** Waits until [thread] sleeps: the shutdown only sleeps in its drain, once it has stopped the Ping timers. */
     private fun awaitSleeping(thread: Thread) {
         val deadline = TimeSource.Monotonic.markNow() + 5.seconds
@@ -839,8 +890,12 @@ class OcppWampServerAppConnectionsTest {
         var sentPings = 0
             private set
 
+        /** Thrown by every Ping, as by a channel that can no longer send. */
+        var pingFailure: Exception? = null
+
         override fun sendPing() {
             sentPings++
+            pingFailure?.let { throw it }
         }
 
         @Volatile

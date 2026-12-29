@@ -743,9 +743,17 @@ class OcppWampServerApp internal constructor(
         val liveness: ConnectionLiveness? = (ws as? ControlFrameAwareWebsocket)
             ?.takeIf { pingIntervalInMs > 0 }
             ?.let {
-                ConnectionLiveness(it, pingIntervalInMs, pongTimeoutInMs) {
-                    logger.warn("$logContext no frame within ${pongTimeoutInMs}ms after a ping - closing")
-                }
+                ConnectionLiveness(
+                    it,
+                    pingIntervalInMs,
+                    pongTimeoutInMs,
+                    onPingFailure = { e ->
+                        logger.warn("$logContext ping not sent: ${e.javaClass.name}", e.redactedForLog())
+                    },
+                    onTimeout = {
+                        logger.warn("$logContext no frame within ${pongTimeoutInMs}ms after a ping - closing")
+                    }
+                )
             }
 
         val callManager: WampCallManager =
