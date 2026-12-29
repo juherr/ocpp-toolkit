@@ -359,6 +359,39 @@ class OkHttpOcppWampClientConnectionFailureTest {
     }
 
     @Test
+    fun `should not warn about the closing of a stale socket`() {
+        ServerSocket(0).use { server ->
+            val accepted = CompletableFuture<Socket>()
+            val serving = thread {
+                runCatching { accepted.complete(server.accept().also { upgrade(it) }) }
+                    .onFailure { accepted.completeExceptionally(it) }
+            }
+            val client = newClient(autoReconnect = false, target = targetOf(server))
+            val ignored = CountDownLatch(1)
+            val warned = CountDownLatch(1)
+
+            withClientLogs({ message ->
+                if ("web socket closing" in message) warned.countDown()
+                if ("closing of a stale web socket ignored" in message) ignored.countDown()
+            }) {
+                client.connect()
+                client.close()
+
+                // the server ends the closing handshake: a close frame with the status 1000
+                accepted.get(5, TimeUnit.SECONDS).use { socket ->
+                    socket.getOutputStream().apply {
+                        write(byteArrayOf(0x88.toByte(), 2, 0x03, 0xE8.toByte()))
+                        flush()
+                    }
+                    expectThat(ignored.await(5, TimeUnit.SECONDS)).isTrue()
+                }
+                expectThat(warned.count).isEqualTo(1)
+                serving.join(5_000)
+            }
+        }
+    }
+
+    @Test
     fun `should not reconnect when closed during a reconnection attempt`() {
         ServerSocket(0).use { server ->
             val established = CompletableFuture<Socket>()
