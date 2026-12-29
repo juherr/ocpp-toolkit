@@ -231,7 +231,7 @@ class OkHttpOcppWampClient(
             override fun onMessage(webSocket: WebSocket, text: String) {
                 // the connection it came on is over: nothing is handled nor answered on its behalf
                 if (isStale("message")) return
-                onMessage(text)
+                handleMessage(webSocket, text)
             }
 
             override fun onClosing(closingWebSocket: WebSocket, code: Int, reason: String) {
@@ -304,7 +304,7 @@ class OkHttpOcppWampClient(
         return attempt
     }
 
-    private fun onMessage(text: String) {
+    private fun handleMessage(webSocket: WebSocket, text: String) {
         FrameLog.inbound("[$ocppId]", text)
         val msg = WampMessage.parse(text)
 
@@ -373,7 +373,9 @@ class OkHttpOcppWampClient(
                         val json = r.toJson()
                         logger.info("[$ocppId] [IN][CALL][RESP] -> ${r.logRef()} length=${json.length}")
                         FrameLog.outbound("[$ocppId]", json)
-                        wampConnection?.websocket?.send(json)
+                        // on the connection the CALL came on, even if another one replaced it since: that one never
+                        // received the CALL. Sending on a closed connection does nothing
+                        webSocket.send(json)
                     } catch (e: Throwable) {
                         // logged here rather than by the uncaught exception handler, which prints the message: it
                         // may quote the payload. An error such as NotImplementedError too, but not a failure of the

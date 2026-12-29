@@ -441,6 +441,54 @@ class OkHttpOcppWampClientConnectionFailureTest {
     }
 
     @Test
+    fun `should not answer on the current connection a call received on the previous one`() {
+        ServerSocket(0).use { server ->
+            val previous = CompletableFuture<Socket>()
+            val next = CompletableFuture<Socket>()
+            val serving = thread {
+                runCatching {
+                    previous.complete(server.accept().also { upgrade(it) })
+                    next.complete(server.accept().also { upgrade(it) })
+                }
+            }
+            val client = newClient(autoReconnect = false, target = targetOf(server))
+            val handling = CountDownLatch(1)
+            val reconnected = CountDownLatch(1)
+            client.onAction { _, msg ->
+                if (msg.msgId == "msg-slow") {
+                    handling.countDown()
+                    reconnected.await(10, TimeUnit.SECONDS)
+                }
+                WampMessage.CallResult(msg.msgId, "{}")
+            }
+            val answered = CountDownLatch(1)
+
+            withClientLogs({ if ("[IN][CALL][RESP]" in it && "msg-slow" in it) answered.countDown() }) {
+                try {
+                    client.connect()
+                    sendText(previous.get(5, TimeUnit.SECONDS), """[2,"msg-slow","Heartbeat",{}]""")
+                    expectThat(handling.await(5, TimeUnit.SECONDS)).isTrue()
+                    client.close()
+                    client.connect()
+                    reconnected.countDown()
+                    expectThat(answered.await(5, TimeUnit.SECONDS)).isTrue()
+
+                    // the first answer on the current connection is the one to its own call
+                    val current = next.get(5, TimeUnit.SECONDS)
+                    sendText(current, """[2,"msg-current","Heartbeat",{}]""")
+                    expectThat(readText(current)).isEqualTo("""[3,"msg-current",{}]""")
+                } finally {
+                    reconnected.countDown()
+                    client.close()
+                    previous.getNow(null)?.close()
+                    next.getNow(null)?.close()
+                    serving.join(5_000)
+                }
+            }
+        }
+    }
+
+    @Test
     fun `should not reconnect when closed during a reconnection attempt`() {
         ServerSocket(0).use { server ->
             val established = CompletableFuture<Socket>()
