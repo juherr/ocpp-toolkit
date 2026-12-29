@@ -9,6 +9,8 @@ import com.izivia.ocpp.soap.SoapFault
 import com.izivia.ocpp.soap.parseRequestFromSoap
 import com.izivia.ocpp.transport.OcppVersion
 import com.izivia.ocpp.transport.ServerTransport
+import com.izivia.ocpp.utils.ErrorDetail
+import com.izivia.ocpp.utils.ErrorDetailCode
 import com.izivia.ocpp.utils.OcppErrorCategory
 import com.izivia.ocpp.utils.OcppErrorEvent
 import com.izivia.ocpp.utils.OcppErrorListener
@@ -74,6 +76,12 @@ class OcppSoapServerTransport private constructor(
 
     companion object {
         private val logger = LoggerFactory.getLogger(OcppSoapServerTransport::class.java)
+
+        /** The warning by which the parser tells a missing `chargeBoxIdentity` from one holding its replacement value. */
+        private val MISSING_IDENTITY_WARNING = ErrorDetail(
+            code = ErrorDetailCode.MISSING_FIELD_REPLACED.value,
+            detail = "Missing chargeBoxIdentity header"
+        )
 
         fun create(
             ocppVersion: OcppVersion,
@@ -171,7 +179,9 @@ class OcppSoapServerTransport private constructor(
                         try {
                             val message = ocppSoapParser.parseRequestFromSoap(msg.payload, clazz)
                             parsed = message
-                            if (message.chargingStationId.lowercase() != msg.ocppId.lowercase()) {
+                            if (message.lacksIdentity() ||
+                                message.chargingStationId.lowercase() != msg.ocppId.lowercase()
+                            ) {
                                 return identityMismatch(msg, message)
                             }
                             failureCategory = OcppErrorCategory.HANDLER_ERROR
@@ -210,17 +220,24 @@ class OcppSoapServerTransport private constructor(
         )
     }
 
+    /** Whether the envelope had no `chargeBoxIdentity`: the parser then gives a replacement value and this warning. */
+    private fun RequestSoapMessage<*>.lacksIdentity(): Boolean =
+        warnings.orEmpty().contains(MISSING_IDENTITY_WARNING)
+
     /**
-     * Refuses a request whose envelope identity differs from the URL one, which `accept` checked, as OCPP-S 1.6 §4
-     * names it: "Sender IdentityMismatch — Sender sent the wrong identity value". `Sender` faults are answered with
-     * HTTP 400 (SOAP 1.2 Part 2 §7.5.2.2, Table 20). The event names the URL identity: the handler received none.
+     * Refuses a request whose envelope identity is missing or differs from the URL one, which `accept` checked, as
+     * OCPP-S 1.6 §4 names it: "Sender IdentityMismatch — Sender sent the wrong identity value". `Sender` faults are
+     * answered with HTTP 400 (SOAP 1.2 Part 2 §7.5.2.2, Table 20). The event names the URL identity: the handler
+     * received none.
      */
     private fun identityMismatch(msg: HttpMessage, message: RequestSoapMessage<*>): Response {
-        // the envelope identity comes from the peer: escaped, like the URL one
-        logger.warn(
-            "[${msg.ocppId.escapedForLog()}] refused ${msg.action?.escapedForLog()}: the envelope identity" +
-                " ${message.chargingStationId.escapedForLog()} differs from the URL one"
-        )
+        val reason = if (message.lacksIdentity()) {
+            "the envelope has no chargeBoxIdentity header"
+        } else {
+            // the envelope identity comes from the peer: escaped, like the URL one
+            "the envelope identity ${message.chargingStationId.escapedForLog()} differs from the URL one"
+        }
+        logger.warn("[${msg.ocppId.escapedForLog()}] refused ${msg.action?.escapedForLog()}: $reason")
         errorListener?.notifySafely(
             OcppErrorEvent(
                 OcppErrorCategory.PROTOCOL_ERROR,

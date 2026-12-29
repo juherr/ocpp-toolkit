@@ -87,10 +87,19 @@ abstract class OcppSoapParserImpl(
         val warnings = mutableListOf<ErrorDetail>()
         val envelope = readToEnvelop(messageStr) { warnings.addAll(it) }
         val action = envelope.header.action?.value ?: ""
+        val chargingStationId = envelope.header.chargeBoxIdentity?.value ?: "Undefined".also {
+            warnings.add(
+                ErrorDetail(
+                    code = ErrorDetailCode.MISSING_FIELD_REPLACED.value,
+                    // OcppSoapServerTransport recognizes the missing header by this detail: keep both in step
+                    detail = "Missing chargeBoxIdentity header"
+                )
+            )
+        }
         try {
             return RequestSoapMessage(
                 messageId = envelope.header.messageId.value,
-                chargingStationId = envelope.header.chargeBoxIdentity?.value ?: "Undefined",
+                chargingStationId = chargingStationId,
                 action = action.removePrefix("/"),
                 from = envelope.header.from.address.value,
                 to = envelope.header.to.value,
@@ -100,7 +109,7 @@ abstract class OcppSoapParserImpl(
         } catch (e: Exception) {
             return RequestSoapMessage(
                 messageId = envelope.header.messageId.value,
-                chargingStationId = envelope.header.chargeBoxIdentity?.value ?: "Undefined",
+                chargingStationId = chargingStationId,
                 action = action.removePrefix("/"),
                 payload = buildSoapFault(action = action, soap = messageStr, e = e),
                 from = envelope.header.from.address.value,

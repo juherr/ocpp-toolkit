@@ -55,7 +55,7 @@ Each version `x.y.z` is published to Maven Central under the `com.izivia` group 
 
 ### Fixed
 
-- `ocpp-transport-soap`: the SOAP server refuses a request whose `chargeBoxIdentity` differs from the URL id that `accept` approved, ignoring case, or lacks it: the handler is not called, the station gets an HTTP 400 with the SOAP fault `IdentityMismatch` (OCPP-S 1.6 §4), and an `OcppErrorListener` receives a `PROTOCOL_ERROR` naming the URL id. A station accepted under one id could act under another (#131)
+- `ocpp-transport-soap`, `ocpp-soap`: the SOAP server refuses a request whose `chargeBoxIdentity` differs from the URL id that `accept` approved, ignoring case, or lacks it: the handler is not called, the station gets an HTTP 400 with the SOAP fault `IdentityMismatch` (OCPP-S 1.6 §4), and an `OcppErrorListener` receives a `PROTOCOL_ERROR` naming the URL id. A station accepted under one id could act under another. `parseAnyRequestFromSoap` reports a missing `chargeBoxIdentity`, which it still replaces with `Undefined`, in the `warnings` of the message (#131)
 - `ocpp-transport-websocket`: `WebsocketServer` evaluates a station's `acceptConnection` once per handshake instead of once per action (#178)
 - `ocpp-wamp`: an exception thrown by the WebSocket close listener no longer escapes the socket callback of `OcppWampServer` (#177)
 - `ocpp-wamp`, `ocpp-transport-websocket`, `ocpp-transport-soap`, `utils`, API adapters: the default logs no longer contain raw frames, payloads, credentials or exception messages; raw frames only go to the `com.izivia.ocpp.wamp.frames` logger at TRACE (#176)

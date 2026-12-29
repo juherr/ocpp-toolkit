@@ -48,6 +48,7 @@ import com.izivia.ocpp.core16.model.triggermessage.enumeration.MessageTrigger
 import com.izivia.ocpp.core16.model.triggermessage.enumeration.TriggerMessageStatus
 import com.izivia.ocpp.soap.*
 import com.izivia.ocpp.utils.ActionTypeEnum
+import com.izivia.ocpp.utils.ErrorDetail
 import com.izivia.ocpp.utils.ErrorDetailCode
 import com.izivia.ocpp.utils.MessageErrorCode
 import com.izivia.ocpp.utils.TypeConvertEnum
@@ -249,6 +250,57 @@ class Ocpp16SoapParserTest {
             get { warnings }.isNotNull().hasSize(1)
         }
     }
+
+    @Test
+    fun `should warn, without quoting the envelope, that the charge box identity is missing`() {
+        expectThat(ocpp16SoapParser.parseAnyRequestFromSoap(heartbeatEnvelope(identityHeader = ""))) {
+            get { chargingStationId }.isEqualTo("Undefined")
+            get { payload }.isA<HeartbeatReq>()
+            get { warnings }.isEqualTo(listOf(missingIdentityWarning))
+        }
+    }
+
+    @Test
+    fun `should warn once that the charge box identity is missing when the body cannot be read either`() {
+        val message = heartbeatEnvelope(identityHeader = "", body = "<cs:unknownRequest/>")
+
+        expectThat(ocpp16SoapParser.parseAnyRequestFromSoap(message)) {
+            get { chargingStationId }.isEqualTo("Undefined")
+            get { payload }.isA<SoapFault>()
+            get { warnings }.isEqualTo(listOf(missingIdentityWarning))
+        }
+    }
+
+    @Test
+    fun `should not warn about a charge box identity that is present, even empty or named like the replacement`() {
+        listOf("CS1", "Undefined", "").forEach { identity ->
+            val header = "<cs:chargeBoxIdentity>$identity</cs:chargeBoxIdentity>"
+
+            expectThat(ocpp16SoapParser.parseAnyRequestFromSoap(heartbeatEnvelope(header))) {
+                get { chargingStationId }.isEqualTo(identity)
+                get { warnings }.isNull()
+            }
+        }
+    }
+
+    // the SOAP server transport recognizes the warning by this exact code and detail
+    private val missingIdentityWarning = ErrorDetail(
+        code = ErrorDetailCode.MISSING_FIELD_REPLACED.value,
+        detail = "Missing chargeBoxIdentity header"
+    )
+
+    private fun heartbeatEnvelope(identityHeader: String, body: String = "<cs:heartbeatRequest/>") =
+        """
+            <S:Envelope xmlns:S="http://www.w3.org/2003/05/soap-envelope" xmlns:cs="urn://Ocpp/Cs/2015/10/"
+                        xmlns:wsa="http://www.w3.org/2005/08/addressing">
+                <S:Header>
+                    $identityHeader
+                    <wsa:MessageID>uuid:b70e2eae-bd09-4546-b049-8b2be7ccf578</wsa:MessageID>
+                    <wsa:Action>/Heartbeat</wsa:Action>
+                </S:Header>
+                <S:Body>$body</S:Body>
+            </S:Envelope>
+        """.trimSoap()
 
     @Test
     fun `should parse message to DataTransferReq`() {
