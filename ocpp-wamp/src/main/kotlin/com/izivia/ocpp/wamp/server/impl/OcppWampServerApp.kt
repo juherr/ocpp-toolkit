@@ -635,6 +635,12 @@ class OcppWampServerApp internal constructor(
     fun getChargingStationOcppVersion(ocppId: CSOcppId): OcppVersion =
         getChargingStationConnection(ocppId).ocppVersion
 
+    /**
+     * The WebSocket route of this server, called once the handshake has been upgraded: an http4k `WsResponse` carries
+     * no HTTP status, so it cannot refuse one. Mounted without the admission of [UndertowOcppWampServer], which answers
+     * the HTTP 503 before the upgrade, a handshake reaching a server that is shutting down is thus upgraded (101), then
+     * its connection is closed at once.
+     */
     fun newRoutingHandler() = websockets(ocppWsEndpoint.uriTemplate.toString() bind ::newConnection)
 
     private class ChargingStationConnection(

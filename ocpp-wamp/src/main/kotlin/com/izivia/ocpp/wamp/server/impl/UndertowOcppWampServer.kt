@@ -66,7 +66,9 @@ class UndertowOcppWampServer(
 
     private fun admit(exch: HttpServerExchange): WebSocketUpgradeDecision? {
         val ocppId = ocppWsEndpoint.extractChargingStationOcppId(exch.requestURI) ?: return null
-        // a server shutting down upgrades nothing, rather than closing the connection as soon as it opens
+        // a server shutting down upgrades nothing, rather than closing the connection as soon as it opens. Checked
+        // before the authentication: a client with bad credentials gets this 503 rather than a 401, which tells it
+        // nothing but that the server is stopping
         if (wsApp.shuttingDown) return STOPPING
         // authorized first, so that an unknown station gets the 401 of bad credentials rather than a 404 telling
         // its id is unknown: how long the answer takes is up to the authorizer
