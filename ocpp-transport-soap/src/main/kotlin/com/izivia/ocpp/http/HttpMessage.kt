@@ -35,3 +35,11 @@ internal fun logHandlingFailure(logger: Logger, msg: HttpMessage, messageId: Str
         failure.redactedForLog()
     )
 }
+
+/**
+ * Sets the interrupt flag of this thread again when [t] is the interruption of a handler: the failure is answered, not
+ * swallowed, and the worker thread must still see that it was interrupted.
+ */
+internal fun restoreInterruptFlag(t: Throwable) {
+    if (t is InterruptedException) Thread.currentThread().interrupt()
+}

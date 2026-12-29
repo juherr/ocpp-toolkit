@@ -200,8 +200,7 @@ class OcppSoapClientTransport private constructor(
                     // http4k answers a CancellationException with its stack trace, message included
                     logHandlingFailure(logger, msg, messageId, t)
                     errorListener?.notifySafely(errorEvent(failureCategory, msg.action, messageId, t))
-                    // answered, not swallowed: the worker thread must still see that it was interrupted
-                    if (t is InterruptedException) Thread.currentThread().interrupt()
+                    restoreInterruptFlag(t)
                     Response(Status.INTERNAL_SERVER_ERROR)
                 }
             } else {

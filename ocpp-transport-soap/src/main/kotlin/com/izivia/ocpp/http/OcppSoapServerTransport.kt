@@ -225,8 +225,7 @@ class OcppSoapServerTransport private constructor(
                                     cause = t
                                 )
                             )
-                            // answered, not swallowed: the worker thread must still see that it was interrupted
-                            if (t is InterruptedException) Thread.currentThread().interrupt()
+                            restoreInterruptFlag(t)
                             Response(INTERNAL_SERVER_ERROR)
                         }
                     } else {
