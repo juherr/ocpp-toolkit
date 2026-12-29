@@ -127,7 +127,9 @@ interface OcppWampServer {
      * with bad credentials gets it too, instead of a 401. The default implementation does nothing: such a server only
      * refuses connections once [shutdown] is called.
      */
-    fun refuseNewConnections() {}
+    fun refuseNewConnections() {
+        // nothing by default, so that the servers written before this method still compile
+    }
 
     /**
      * attempt a graceful shutdown of the server:
