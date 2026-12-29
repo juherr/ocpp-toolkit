@@ -120,6 +120,16 @@ interface OcppWampServer {
     fun config(): WsServerConfig
 
     /**
+     * Refuses new connections from now on, without waiting: the open connections stay open, and their calls are still
+     * served in both directions. It is irreversible, and precedes [shutdown], which drains and closes them.
+     *
+     * [UndertowOcppWampServer] answers an HTTP 503 to the handshakes it refuses, before their authentication: a station
+     * with bad credentials gets it too, instead of a 401. The default implementation does nothing: such a server only
+     * refuses connections once [shutdown] is called.
+     */
+    fun refuseNewConnections() {}
+
+    /**
      * attempt a graceful shutdown of the server:
      * - do not accept connection any more
      * - do not accept new calls any more

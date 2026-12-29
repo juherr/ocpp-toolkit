@@ -157,6 +157,20 @@ class OcppWampServerAppConnectionsTest {
     }
 
     @Test
+    fun `should close a connection opening once new connections are refused and keep the open ones`() {
+        val open = connect("CS1")
+
+        app.refuseNewConnections()
+        val late = connect("CS2")
+        open.receivePong()
+
+        expectThat(late.closed).describedAs("late connection closed").isTrue()
+        expectThat(open.closed).describedAs("open connection closed").isFalse()
+        expectThat(connectEvents).containsExactly("CS1")
+        expectThat(pongEvents.map { it.ocppId }).containsExactly("CS1")
+    }
+
+    @Test
     fun `should close every station on shutdown when a close listener fails`() {
         val sockets = listOf(connect("CS1"), connect("CS2"))
         val failed = AtomicBoolean(false)

@@ -16,12 +16,19 @@ import com.izivia.ocpp.websocket.WebsocketServer
 import com.izivia.ocpp.websocket.asServer
 import org.junit.jupiter.api.Test
 import strikt.api.expectThat
+import strikt.api.expectThrows
+import strikt.assertions.isA
 import strikt.assertions.isEqualTo
 import strikt.assertions.isLessThan
 import strikt.assertions.isTrue
 import java.net.ServerSocket
+import java.net.URI
+import java.net.http.HttpClient
+import java.net.http.WebSocket
+import java.net.http.WebSocketHandshakeException
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.ExecutionException
 import java.util.concurrent.TimeUnit
 import kotlin.system.measureTimeMillis
 import com.izivia.ocpp.OcppVersion as OcppVersionWamp
@@ -44,6 +51,29 @@ class WebsocketServerShutdownTest {
                 if (System.currentTimeMillis() >= deadline) throw e
                 Thread.sleep(50)
             }
+        }
+    }
+
+    // the default of ServerTransport does nothing, so a missing delegation would go unnoticed
+    @Test
+    fun `refuseNewConnections refuses a handshake with 503`() {
+        val port = getFreePort()
+        val transport = WebsocketServer(setOf(OcppVersion.OCPP_1_6), "ws")
+        val server = transport.asServer(port)
+        server.start()
+
+        try {
+            transport.refuseNewConnections()
+
+            // without it, a station no handler accepts gets a 404
+            val handshake = HttpClient.newHttpClient().newWebSocketBuilder()
+                .subprotocols(OcppVersionWamp.OCPP_1_6.subprotocol)
+                .buildAsync(URI("ws://localhost:$port/ws/TEST1"), object : WebSocket.Listener {})
+            expectThrows<ExecutionException> { handshake.get(5, TimeUnit.SECONDS) }
+                .get { cause }.isA<WebSocketHandshakeException>()
+                .get { response.statusCode() }.isEqualTo(503)
+        } finally {
+            server.stop()
         }
     }
 

@@ -85,9 +85,15 @@ class OcppWampServerApp internal constructor(
     private val stationLocks = StationLocks()
     private val shutdown = AtomicBoolean(false)
 
-    /** Whether [shutdown] has begun: from then on, a new connection is closed as soon as it opens. */
+    // apart from [shutdown]: raising that one would reject the calls received on the open connections
+    private val refusingConnections = AtomicBoolean(false)
+
+    /**
+     * Whether [refuseNewConnections] was called or [shutdown] has begun: from then on, a new handshake is refused with
+     * an HTTP 503, and a connection admitted just before that still opens then is closed at once.
+     */
     internal val shuttingDown: Boolean
-        get() = shutdown.get()
+        get() = refusingConnections.get() || shutdown.get()
     private val inFlightInboundCalls = AtomicInteger()
     private val callsExecutor: Executor = settings.buildCallsExecutor()
 
@@ -96,7 +102,7 @@ class OcppWampServerApp internal constructor(
 
     private fun openConnection(request: Request, admissionOf: (Websocket) -> HandshakeAdmission) = WsResponse { ws ->
         try {
-            if (shutdown.get()) {
+            if (shuttingDown) {
                 logger.warn("shutting down - rejecting connection")
                 ws.close()
                 return@WsResponse
@@ -506,6 +512,11 @@ class OcppWampServerApp internal constructor(
         }
     }
 
+    /** Refuses new connections, see [shuttingDown], while the open ones and their calls are served until [shutdown]. */
+    internal fun refuseNewConnections() {
+        refusingConnections.set(true)
+    }
+
     fun shutdown() {
         shutdown.set(true)
         // an Error still propagates, as from every listener, once the calls executor the toolkit owns is shut down
@@ -624,6 +635,12 @@ class OcppWampServerApp internal constructor(
     fun getChargingStationOcppVersion(ocppId: CSOcppId): OcppVersion =
         getChargingStationConnection(ocppId).ocppVersion
 
+    /**
+     * The WebSocket route of this server, called once the handshake has been upgraded: an http4k `WsResponse` carries
+     * no HTTP status, so it cannot refuse one. Mounted without the admission of [UndertowOcppWampServer], which answers
+     * the HTTP 503 before the upgrade, a handshake reaching a server that is shutting down is thus upgraded (101), then
+     * its connection is closed at once.
+     */
     fun newRoutingHandler() = websockets(ocppWsEndpoint.uriTemplate.toString() bind ::newConnection)
 
     private class ChargingStationConnection(

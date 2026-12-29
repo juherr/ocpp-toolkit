@@ -120,6 +120,8 @@ class WebsocketServer(
     override fun canSendToChargingStation(chargingStationConfig: ChargingStationConfig): Boolean =
         chargingStationConfig.acceptConnection
 
+    override fun refuseNewConnections() = server.refuseNewConnections()
+
     override fun shutdown() = server.shutdown()
 }
 

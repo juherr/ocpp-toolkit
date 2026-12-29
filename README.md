@@ -630,12 +630,15 @@ With `ocpp-wamp`, pass it to `OcppWampServer.asServer(port, admission)`. With `t
   other `Exception` thrown by its `execute` is treated as a rejection (503 with `Retry-After: 5`); an `Error` is not
   caught. Without an executor, nothing is created.
 - Once the HTTP server is stopping, no handshake is upgraded any more: one whose admission accepts the station gets an
-  HTTP 503 without `Retry-After`. `CSMS.stop()` first drains its transports, then stops the HTTP servers; the
-  same 503 is answered from the start of the drain, with `Inline` and `Dispatched` alike: once a transport's
-  `shutdown()` has begun, a handshake reaching it is refused before its admission callbacks run, and one whose
-  callbacks were running is refused once they return. A handshake whose admission had already decided just before the
-  shutdown began may still be upgraded (101); the transport then closes the WebSocket at once (close code 1000), with
-  no connect nor close event.
+  HTTP 503 without `Retry-After`. `CSMS.stop()` first makes every transport refuse new connections, then drains them
+  one after the other, then stops the HTTP servers; the same 503 is answered on every WebSocket transport from the
+  beginning of `stop()`, with `Inline` and `Dispatched` alike. A handshake arriving then is refused before its admission
+  callbacks run, the authorizer included, so a station with bad credentials gets the 503 rather than a 401; one whose
+  callbacks were running is refused once they return. A handshake whose admission had already decided just before may
+  still be upgraded (101); the transport then closes the WebSocket at once (close code 1000), with no connect nor close
+  event. The connections already open are served until their own transport drains. Without `CSMS`, call
+  `refuseNewConnections()` on each server or transport, which does not block, before the first `shutdown()`; a
+  `shutdown()` alone refuses the handshakes of its own server only.
 
 `CSMSSettings` and `CSMS` keep their earlier constructors for compiled code, and `OcppWampServer.asServer` its earlier
 signature, but code calling the `copy` function of `CSMSSettings` must be recompiled: its signature changes with the

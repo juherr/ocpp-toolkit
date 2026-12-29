@@ -21,6 +21,16 @@ interface ServerTransport {
     fun canSendToChargingStation(chargingStationConfig: ChargingStationConfig): Boolean
 
     /**
+     * Refuses new connections from now on, without waiting: the open connections stay open, and their calls are still
+     * served in both directions. It is irreversible, and precedes [shutdown], which drains and closes them: called on
+     * every transport first, it keeps one from accepting connections while another drains.
+     *
+     * The default implementation does nothing, for transports without connections to refuse; a transport that wraps
+     * another one must delegate it.
+     */
+    fun refuseNewConnections() {}
+
+    /**
      * Gracefully shuts the transport down: stop accepting connections and calls, then wait for
      * the pending calls to complete before closing the open connections.
      *

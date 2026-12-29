@@ -73,7 +73,7 @@ class WampDrainingHandshakeTest {
     // dispatched only: an inline admission waiting would hold an I/O thread, which may be the one of the probe
     @Test
     fun `dispatched admission pending when the drain begins is refused with 503`() =
-        whileDraining(DISPATCHED, beforeDrain = {
+        whileDraining(DISPATCHED, beforeDrain = { _, _ ->
             val pending = CompletableFuture.supplyAsync({ handshake(port, "PENDING") }, pool)
             expectThat(admissionStarted.await(5, SECONDS)).describedAs("authorization of PENDING started").isTrue()
             pending
@@ -86,8 +86,25 @@ class WampDrainingHandshakeTest {
             }
         }
 
+    // the shutdown that follows still drains: whileDraining asserts it waits for the call of SLOW, then rejects calls
+    @Test
+    fun `refuseNewConnections refuses handshakes with 503, serves open connections and leaves the drain to shutdown`() =
+        whileDraining(AdmissionExecution.Inline, beforeDrain = { transport, probe ->
+            transport.refuseNewConnections()
+
+            val late = handshake(port, "LATE")
+            val served = probe.sendBlocking(WampMessage.Call("served", "Heartbeat", "{}"))
+
+            expect {
+                that(late.status).isEqualTo(503)
+                that(late.retryAfter).isNull()
+                that(authorized).describedAs("authorized stations").not().contains("LATE")
+                that(served.msgType).describedAs("call on an open connection").isEqualTo(WampMessageType.CALL_RESULT)
+            }
+        }) {}
+
     private fun refusesHandshakeArrivingWhileDraining(admission: AdmissionExecution) =
-        whileDraining(admission, beforeDrain = {}) {
+        whileDraining(admission, beforeDrain = { _, _ -> }) {
             val late = handshake(port, "LATE")
 
             expect {
@@ -99,10 +116,14 @@ class WampDrainingHandshakeTest {
         }
 
     /**
-     * Runs [beforeDrain], then [block] once the shutdown of the transport has begun and while the call of SLOW holds
-     * it open; asserts the call is answered once released.
+     * Runs [beforeDrain] with the transport and a connected client, then [block] once the shutdown of the transport has
+     * begun and while the call of SLOW holds it open; asserts the call is answered once released.
      */
-    private fun <T> whileDraining(admission: AdmissionExecution, beforeDrain: () -> T, block: (T) -> Unit) {
+    private fun <T> whileDraining(
+        admission: AdmissionExecution,
+        beforeDrain: (OcppWampServer, OcppWampClient) -> T,
+        block: (T) -> Unit
+    ) {
         val transport = OcppWampServer.newServer(
             setOf(OCPP_1_6),
             listeners = EventsListeners(onWsConnectHandler = { id, _ -> connected += id }),
@@ -131,7 +152,7 @@ class WampDrainingHandshakeTest {
                 slowClient.sendBlocking(WampMessage.Call("slow", "Heartbeat", "{}"))
             }, pool)
             expectThat(callStarted.await(5, SECONDS)).describedAs("call of SLOW started").isTrue()
-            val before = beforeDrain()
+            val before = beforeDrain(transport, probeClient)
 
             val shutdown = CompletableFuture.runAsync({ transport.shutdown() }, pool)
             awaitShuttingDown(probeClient)
