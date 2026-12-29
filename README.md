@@ -430,16 +430,24 @@ A station may keep answering control frames while its OCPP application is stuck,
 that the transport is responsive. Keep it apart from the last OCPP message when assessing a station.
 The toolkit only reports the frames: recording, persisting and interpreting them is up to the application.
 
-The server sends no Ping by default, so Pongs only arrive when a station sends them unsolicited. Set
-`pingIntervalInMs` in `OcppWampServerSettings` to send a Ping on each connection at that interval, and
-`pongTimeoutInMs` to bound the silence after a Ping (it defaults to the interval). Any frame the station sends counts
-as a sign of life: a Pong, a Ping, or an OCPP message. A connection that receives nothing within the timeout after a
-Ping is closed with the status 1001 (Going Away), without waiting for the station's close frame, and the closure is
-reported to `onWsCloseHandler` as any other. Each connection has its own timer, stopped when the connection closes,
-when a new connection of the station replaces it, and on shutdown, so the timer of a replaced connection never closes
-the connection that replaced it. This check is transport liveness, distinct from the OCPP `Heartbeat`: a station
-answering Pings may still have a stuck OCPP application, and a station sending Heartbeats keeps its connection open
-whether or not it answers Pings.
+The server sends no Ping by default, so Pongs only arrive when a station sends them unsolicited. Set `pingIntervalInMs`
+in `OcppWampServerSettings` to send a Ping on each connection at that interval, and `pongTimeoutInMs` to bound the
+silence after a Ping (it defaults to the interval). Any frame the station sends counts as a sign of life: a Pong, a
+Ping, or an OCPP message, once received whole. A connection that receives nothing within the timeout after a Ping is
+closed with the status 1001 (Going Away), without waiting for the station's close frame, and the closure is reported to
+`onWsCloseHandler` as any other. Each connection has its own timer, stopped when the connection closes, when a new
+connection of the station replaces it, and on shutdown, so the timer of a replaced connection never closes the
+connection that replaced it. This check is transport liveness, distinct from the OCPP `Heartbeat`: a station answering
+Pings may still have a stuck OCPP application, and a station sending Heartbeats keeps its connection open whether or not
+it answers Pings.
+
+Two values to choose with care:
+
+- `pingIntervalInMs` has no minimum: a Ping every few milliseconds floods the station and keeps the I/O thread, shared
+  with other connections, busy. Tens of seconds suit most deployments.
+- `pongTimeoutInMs`, or the interval when it is zero, must exceed the longest expected transfer of one message. A large
+  message sent slowly, fragmented or not, is no sign of life until its end, and a Pong queued behind it arrives later
+  still: a shorter timeout closes the connection in the middle of the transfer.
 
 ```kotlin
 val server = OcppWampServer.newServer(

@@ -46,7 +46,10 @@ open class OcppWampServerSettings(
     val maxCallsPerStation: Int = DEFAULT_MAX_CALLS_PER_STATION,
     /**
      * How often the server sends a WebSocket Ping frame on each connection, in milliseconds; zero, the default, sends
-     * none. Any frame the station sends counts as a sign of life, a Pong, a Ping or an OCPP message alike: a connection
+     * none. Avoid small values, which are not refused: a Ping every few milliseconds floods the station and keeps the
+     * I/O thread, shared with other connections, busy; tens of seconds suit most deployments.
+     *
+     * Any frame the station sends counts as a sign of life, a Pong, a Ping or an OCPP message alike: a connection
      * that receives nothing within [pongTimeoutInMs] after a Ping is closed with the status 1001 (Going Away), without
      * waiting for the station's close frame, and the closure is reported as any other. This is transport liveness,
      * distinct from the OCPP `Heartbeat`, which the station sends on its own and the server only answers.
@@ -54,8 +57,9 @@ open class OcppWampServerSettings(
     val pingIntervalInMs: Long = 0,
     /**
      * How long, in milliseconds, a connection may stay silent after a Ping sent every [pingIntervalInMs] before the
-     * server closes it. Zero, the default, waits [pingIntervalInMs]: the property still reads zero then. Ignored while
-     * [pingIntervalInMs] is zero.
+     * server closes it. A message counts once it is received whole: keep the timeout above the longest expected
+     * transfer of one message, or a station slowly sending a large one is closed in the middle of it. Zero, the
+     * default, waits [pingIntervalInMs]: the property still reads zero then. Ignored while [pingIntervalInMs] is zero.
      */
     val pongTimeoutInMs: Long = 0
 ) {
