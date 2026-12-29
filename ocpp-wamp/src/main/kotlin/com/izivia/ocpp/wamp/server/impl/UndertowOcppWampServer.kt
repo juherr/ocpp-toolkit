@@ -82,7 +82,7 @@ class UndertowOcppWampServer(
         // search for the handlers accepting this ocpp charging station, carried by this handshake to its connection
         val acceptingHandlers = handlers.filter { h -> h.accept(canonicalId) }
         if (acceptingHandlers.isEmpty()) {
-            logger.info("[${ocppId.escapedForLog()}] connection refused - no handler accepts it")
+            logRefusal(ocppId, canonicalId, "no handler accepts it")
             return NOT_FOUND
         }
         exch.putAttachment(admissionKey, HandshakeAdmission(ocppId, acceptingHandlers))
@@ -117,9 +117,20 @@ class UndertowOcppWampServer(
             return false
         }
         if (!authorized) {
-            logger.info("[${ocppId.escapedForLog()}] connection refused - not authorized")
+            logRefusal(ocppId, canonicalId, "not authorized")
         }
         return authorized
+    }
+
+    // a warning when the id was lowercased: callbacks keyed by the ids as sent then refuse every station, and this
+    // line is the only trace of the cause
+    private fun logRefusal(ocppId: CSOcppId, canonicalId: CSOcppId, reason: String) {
+        val refusal = "[${ocppId.escapedForLog()}] connection refused - $reason"
+        if (ocppId == canonicalId) {
+            logger.info(refusal)
+        } else {
+            logger.warn("$refusal (the admission callbacks received the id lowercased)")
+        }
     }
 
     override fun config(): WsServerConfig {

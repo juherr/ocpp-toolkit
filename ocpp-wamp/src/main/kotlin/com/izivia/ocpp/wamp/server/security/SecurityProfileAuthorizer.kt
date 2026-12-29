@@ -20,7 +20,7 @@ import java.util.Base64
  * The station id is case-insensitive: OCPP 2.0.1 types it as an identifierString (Part 4 §3.1.1), "a
  * case-insensitive dataType" (Part 2 §2.1.4). The server passes the lowercased id ([String.lowercase]), the one it
  * registers the connections by, so `securityOf` receives `cs01` whether the station connects as `CS01` or `cs01`:
- * key the secrets by the lowercased id. The username is compared with the id ignoring case.
+ * key the secrets by the lowercased id. The username is compared with the id on that lowercased form.
  *
  * How the password is compared depends on the type of the [StationSecurity], never on the negotiated OCPP version.
  *
