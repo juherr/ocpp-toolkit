@@ -84,6 +84,11 @@ val connection = ApiFactory.ocpp16ConnectionToCSMS(
 
 The defaults are a 30 s timeout and auto-reconnect starting at 250 ms, doubled after each failed attempt. With auto-reconnect, the timeout also bounds the time a call waits for the connection to come back. A non-positive timeout or a negative delay is rejected when `OcppWampClientSettings` is built. These settings are ignored over SOAP.
 
+The timeout does not bound the handlers of the calls the CSMS sends to the charge point: that is up to you, with a
+timeout on every blocking call a handler makes. Each call being handled holds a thread of `Dispatchers.IO`, shared with
+the rest of the application, until its handler returns. A handler that never returns never answers the CSMS and keeps its
+thread for ever, and each further call it blocks on takes one more.
+
 ## Usage of the API
 
 With the API, you can establish a connection to a CSMS with OCPP 1.6 or OCPP 2.0.
@@ -706,7 +711,7 @@ is being sent to it, is already reported to `onWsCloseHandler`.
 - It is called concurrently, possibly on the server's I/O thread, and must not block: a blocked call delays every
   charging station served by that thread. On a charging station, it runs before the answer to the CSMS is sent: a
   blocked call delays that answer. The client's call timeout bounds neither the listener nor the handler: an answer
-  that comes after it is still sent. Hand the event off to your own executor.
+  that comes after it is still sent, on the connection its call came on. Hand the event off to your own executor.
 - On a CSMS, `ocppId` and `action` come from the charging station and are not validated. Bound them before using them
   as a metric dimension, and do not trust them as an identity. On a charging station, `action` is not validated either:
   over SOAP, anyone who reaches its callback port can send it, and every POST that no handler answers produces an event.

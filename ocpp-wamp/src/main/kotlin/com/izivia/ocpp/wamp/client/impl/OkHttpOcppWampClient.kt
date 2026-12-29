@@ -42,7 +42,8 @@ import javax.net.ssl.HostnameVerifier
  *
  * [timeoutInMs] does not bound a handler either: no timer runs against it. Handlers do not suspend, so one that
  * blocks (`Thread.sleep`, a blocking call) holds its thread until it returns, and its answer is sent then, however
- * late.
+ * late. Bounding a handler is up to the caller, with a timeout on the blocking calls it makes: one that never returns
+ * keeps its thread for ever and its CALL is never answered, and each such CALL takes one more thread.
  *
  * A handler that throws is answered with a CALLERROR `InternalError` whose description is `Internal error`, as the
  * server answers a failed call, and the failure is reported to the [OcppErrorListener] as a `HANDLER_ERROR`. A
@@ -379,7 +380,8 @@ class OkHttpOcppWampClient(
                     } catch (e: Throwable) {
                         // logged here rather than by the uncaught exception handler, which prints the message: it
                         // may quote the payload. An error such as NotImplementedError too, but not a failure of the
-                        // virtual machine. Nothing is answered: the answer itself failed.
+                        // virtual machine. Nothing is answered: the failure came after the
+                        // handler's outcome was decided.
                         if (e is VirtualMachineError) throw e
                         logger.error("[$ocppId] ${msg.logRef()} call failed: ${e.javaClass.name}", e.redactedForLog())
                     }
