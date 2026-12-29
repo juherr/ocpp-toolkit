@@ -77,7 +77,7 @@ class OcppSoapServerTransport private constructor(
     companion object {
         private val logger = LoggerFactory.getLogger(OcppSoapServerTransport::class.java)
 
-        /** The warning by which the parser tells a missing `chargeBoxIdentity` from one holding its replacement value. */
+        /** The parser's warning for a missing `chargeBoxIdentity`, which a header holding "Undefined" does not raise. */
         private val MISSING_IDENTITY_WARNING = ErrorDetail(
             code = ErrorDetailCode.MISSING_FIELD_REPLACED.value,
             detail = "Missing chargeBoxIdentity header"
