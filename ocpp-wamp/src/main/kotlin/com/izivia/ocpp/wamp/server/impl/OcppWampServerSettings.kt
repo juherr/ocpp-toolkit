@@ -15,7 +15,8 @@ import java.util.concurrent.atomic.AtomicInteger
  * Whatever the executor, a station has at most [maxCallsPerStation] calls running or queued, so that one station that
  * does not wait for its answers cannot take every thread from the others; many stations sending slow calls still can.
  * A rejected CALL, by the executor or by the bound of its station, is answered with one `InternalError` CALLERROR and
- * reported once to the server's `OcppErrorListener`, as a `TRANSPORT_ERROR` event with the `INTERNAL_ERROR` code.
+ * reported once to the server's `OcppErrorListener`, as a `TRANSPORT_ERROR` event with the `INTERNAL_ERROR` code; the
+ * `cause` of the event is a [StationCallLimitExceededException] when the bound of the station rejected it.
  *
  * @property timeoutInMs how long a call to a station waits for its answer, and how long the server shutdown waits for
  * the inbound calls in flight to be answered.
@@ -37,9 +38,10 @@ open class OcppWampServerSettings(
     /**
      * How many inbound calls of one charging station may be running or queued at once, counted by station id over
      * its successive connections; a call beyond is rejected, while the calls of the other stations are still served.
-     * A conforming station has one call in flight at a time, but a slot is freed only once the answer of its call is
-     * sent, so that a station sending its next call as soon as it receives an answer may find it still taken: keep
-     * the bound above one. Applies whether or not [buildCallsExecutor] is overridden.
+     * A slot is freed just before the answer of its call is sent, so that a station that waits for each answer is
+     * served even with a bound of one. A call still running keeps its slot after a reconnection, or once the station
+     * stopped waiting for it: raise the bound when the handlers are slow. Applies whether or not [buildCallsExecutor]
+     * is overridden.
      */
     val maxCallsPerStation: Int = DEFAULT_MAX_CALLS_PER_STATION,
     /**
@@ -94,10 +96,9 @@ open class OcppWampServerSettings(
      *
      * An override runs the calls on an executor of its own: [maxConcurrentCalls] and [maxQueuedCalls] no longer
      * apply, [maxCallsPerStation] still does, and the executor is the caller's to shut down, as the server never does.
-     * Returning
-     * `super.buildCallsExecutor()` unchanged keeps the default executor, which the server still shuts down; wrapping
-     * it makes the caller its owner. An executor that throws at submission makes the server answer and report the
-     * call as rejected.
+     * Returning `super.buildCallsExecutor()` unchanged keeps the default executor, which the server still shuts
+     * down; wrapping it makes the caller its owner. An executor that throws at submission makes the server answer
+     * and report the call as rejected.
      */
     open fun buildCallsExecutor(): Executor = ToolkitOwnedExecutor(maxConcurrentCalls, maxQueuedCalls)
 }

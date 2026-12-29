@@ -402,9 +402,13 @@ calls running or queued, is rejected: the station gets one `[4,"<id>","InternalE
 have been responded to or have timed out". The bound per station keeps one station that does not wait for its answers
 from taking every thread, while the other stations are still served. It counts the calls by station id,
 case-insensitively, over the successive connections of the station: a reconnection does not reset it while the calls
-of the previous connection still run. A slot is freed once the answer of its call is sent, so a station that sends its
-next CALL as soon as it receives an answer may still find the slot taken for a moment: keep the bound above one. Many
-stations sending slow calls can still take every thread of the server-wide bound.
+of the previous connection still run. Raise it when slow handlers and reconnections add up. A slot is freed just before
+the answer of its call is sent, so a station that waits for each answer is served even with a bound of one. A CALL the
+station gave up on after its own timeout still holds its slot until its handler ends. Many stations sending slow calls
+can still take every thread of the server-wide bound.
+
+The `cause` of the event tells the two rejections apart: a `StationCallLimitExceededException` when the station exceeded
+its bound, the exception of the executor, by default a plain `RejectedExecutionException`, when the server is saturated.
 
 On shutdown, the server waits up to `timeoutInMs` for the accepted calls to be answered, closes the connections, then
 stops the threads of its default executor, within two more seconds. When that wait times out, the calls still queued in
@@ -413,8 +417,9 @@ answer for them. The calls still running a second after the connections are clos
 executor is left as it is: nothing is dropped from it.
 
 Override `buildCallsExecutor()` to run the calls on an executor of your own. `maxConcurrentCalls` and `maxQueuedCalls`
-are then ignored, `maxCallsPerStation` still applies, and the executor is yours to shut down: the server never shuts it down. An override returning
-`super.buildCallsExecutor()` as is keeps the default executor, which the server still shuts down.
+are then ignored, `maxCallsPerStation` still applies, and the executor is yours to shut down: the server never shuts
+it down. An override returning `super.buildCallsExecutor()` as is keeps the default executor, which the server still
+shuts down.
 
 ### WebSocket events
 
@@ -719,7 +724,10 @@ station's own id.
 Over WebSocket, a call whose handler throws, whose response cannot be serialized, or that the calls executor does not
 run is answered with `[4,"<messageId>","InternalError","Internal error",{}]`, so that the charging station does not wait
 for its timeout before its next call. The answer never carries the exception: the listener receives it as `cause`. A
-response that fails while being sent is not answered again.
+response that fails while being sent is not answered again. A call beyond the `maxCallsPerStation` of its station is
+answered and reported the same way, as a `TRANSPORT_ERROR` whose `cause` is a `StationCallLimitExceededException`: a
+station that does not wait for its answers, not a saturated server (see
+[Inbound CALL execution](#inbound-call-execution)).
 
 Each failure produces one event. Only `category` is always set: a message that cannot be parsed has no `messageId` nor
 `action`, for instance. A network failure is not an event: a charging station that disconnects, even while a response

@@ -18,7 +18,11 @@ import okhttp3.Request
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
+import org.http4k.core.Method
 import org.http4k.server.Http4kServer
+import org.http4k.websocket.PushPullAdaptingWebSocket
+import org.http4k.websocket.WsMessage
+import org.http4k.websocket.WsStatus
 import org.junit.jupiter.api.Test
 import strikt.api.expectThat
 import strikt.api.expectThrows
@@ -52,6 +56,7 @@ import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.TimeSource
 import kotlin.time.measureTime
+import org.http4k.core.Request as Http4kRequest
 
 class OcppWampServerCallsExecutorTest {
 
@@ -193,7 +198,8 @@ class OcppWampServerCallsExecutorTest {
                 get { errorCode }.isEqualTo(MessageErrorCode.INTERNAL_ERROR)
                 get { ocppId }.isEqualTo("CS1")
                 get { messageId }.isEqualTo("over-1")
-                get { cause }.isA<RejectedExecutionException>()
+                // a rejection too, but told apart from the saturation of the executor
+                get { cause }.isA<StationCallLimitExceededException>().isA<RejectedExecutionException>()
             }
             awaitNoCallInFlight()
         }
@@ -244,8 +250,8 @@ class OcppWampServerCallsExecutorTest {
             val station = connect("CS1")
             station.send(call("call-1"))
             expectThat(station.next().resultId()).isEqualTo("call-1")
-            awaitNoCallInFlight()
 
+            // at once: the slot is freed before the answer is sent
             station.send(call("call-2"))
             expectThat(station.next().resultId()).isEqualTo("call-2")
             expectThat(events.toList()).isEqualTo(emptyList())
@@ -258,7 +264,6 @@ class OcppWampServerCallsExecutorTest {
             val station = connect("CS1")
             station.send(failing("fail-1"))
             expectThat(station.next()).isEqualTo("""[4,"fail-1","InternalError","Internal error",{}]""")
-            awaitNoCallInFlight()
 
             station.send(call("call-1"))
             expectThat(station.next().resultId()).isEqualTo("call-1")
@@ -276,14 +281,160 @@ class OcppWampServerCallsExecutorTest {
 
             station.send(call("rejected-1"))
             expectThat(station.next()).isEqualTo("""[4,"rejected-1","InternalError","Internal error",{}]""")
-            awaitCallsInFlight(mapOf("cs2" to 1))
+            expectThat((wampServer as UndertowOcppWampServer).callsInFlightPerStation()).isEqualTo(mapOf("cs2" to 1))
 
             release()
             expectThat(other.next().resultId()).isEqualTo("block-1")
             awaitNoCallInFlight()
             station.send(call("call-1"))
             expectThat(station.next().resultId()).isEqualTo("call-1")
-            expectThat(events).single().get { cause }.isA<RejectedExecutionException>()
+            // the saturation of the executor, not the bound of the station
+            expectThat(events).single().get { cause }
+                .isA<RejectedExecutionException>().not().isA<StationCallLimitExceededException>()
+        }
+    }
+
+    @Test
+    fun `should accept with a bound of one a call sent on receipt of the previous answer`() {
+        expectSlotFreedOnceByTheAnswer(PumpedStation())
+    }
+
+    @Test
+    fun `should free the slot of a call once when its handler fails`() {
+        expectSlotFreedOnceByTheAnswer(PumpedStation(onFirstCall = { throw IllegalStateException("on purpose") }))
+    }
+
+    @Test
+    fun `should free the slot of a call once when its answer cannot be sent`() {
+        expectSlotFreedOnceByTheAnswer(PumpedStation(firstSendFailure = IllegalStateException("cannot send")))
+    }
+
+    @Test
+    fun `should free the slot of a call once when the CALLERROR of its failed handler cannot be sent`() {
+        expectSlotFreedOnceByTheAnswer(
+            PumpedStation(
+                onFirstCall = { throw IllegalStateException("on purpose") },
+                firstSendFailure = IllegalStateException("cannot send")
+            )
+        )
+    }
+
+    @Test
+    fun `should free the slot of a call once when the executor rejects it`() {
+        expectSlotFreedOnceByTheAnswer(PumpedStation(rejectFirstCall = true))
+    }
+
+    @Test
+    fun `should free the slot of a call once when it is not answered`() {
+        // a virtual machine error is neither answered nor swallowed
+        val station = PumpedStation(onFirstCall = { throw OutOfMemoryError("on purpose") })
+        station.receive("call-1")
+        expectThrows<OutOfMemoryError> { station.runNextCall() }
+        expectThat(station.sent.toList()).isEqualTo(emptyList())
+
+        station.receive("call-2")
+
+        station.expectOnlySlotTakenBy("call-2")
+    }
+
+    @Test
+    fun `should count a call in flight for the shutdown until its answer is sent`() {
+        val station = PumpedStation()
+        val duringSend = mutableListOf<Pair<Int, Map<String, Int>>>()
+        station.onFirstSend = { duringSend.add(station.app.callsInFlight() to station.app.callsInFlightPerStation()) }
+        station.receive("call-1")
+
+        station.runNextCall()
+
+        expectThat(duringSend).single().isEqualTo(1 to emptyMap())
+        expectThat(station.app.callsInFlight()).isEqualTo(0)
+    }
+
+    /**
+     * Expects the slot of `call-1` to be free as its answer is sent, for the `call-2` the station sends on receiving
+     * it, and not to be freed again once `call-1` ends, which would let a second call run beside `call-2`.
+     */
+    private fun expectSlotFreedOnceByTheAnswer(station: PumpedStation) {
+        station.onFirstSend = { station.receive("call-2") }
+
+        station.receive("call-1")
+        // the answer of a rejected call is sent on its submission; a send that fails is rethrown to the executor
+        if (station.pending.isNotEmpty() && station.sent.isEmpty()) runCatching { station.runNextCall() }
+
+        expectThat(station.sent.map { WampMessage.parse(it)?.msgId }).isEqualTo(listOf("call-1"))
+        station.expectOnlySlotTakenBy("call-2")
+    }
+
+    /**
+     * A station with a bound of one, on a fake socket and an executor that keeps the calls until [runNextCall]: all on
+     * the test thread, so that a call can be received at the very moment an answer is sent.
+     */
+    private class PumpedStation(
+        private val onFirstCall: () -> Unit = {},
+        private val firstSendFailure: Exception? = null,
+        private val rejectFirstCall: Boolean = false
+    ) {
+        val pending = ArrayDeque<Runnable>()
+        val sent = mutableListOf<String>()
+        var onFirstSend: () -> Unit = {}
+        private var submitted = 0
+        private val events = mutableListOf<OcppErrorEvent>()
+
+        private val socket = object : PushPullAdaptingWebSocket() {
+            override fun send(message: WsMessage) {
+                sent.add(message.bodyString())
+                if (sent.size == 1) {
+                    onFirstSend()
+                    firstSendFailure?.let { throw it }
+                }
+            }
+
+            override fun close(status: WsStatus) = Unit
+        }
+
+        val app = OcppWampServerApp(
+            ocppVersions = setOf(OCPP_1_6),
+            handlers = {
+                listOf(object : OcppWampServerHandler {
+                    override fun accept(ocppId: CSOcppId) = true
+                    override fun onAction(meta: WampMessageMeta, msg: WampMessage): WampMessage {
+                        if (msg.msgId == "call-1") onFirstCall()
+                        return WampMessage.CallResult(msg.msgId, "{}")
+                    }
+                })
+            },
+            ocppWsEndpoint = OcppWsEndpoint("ws"),
+            settings = object : OcppWampServerSettings(maxCallsPerStation = 1) {
+                override fun buildCallsExecutor() = Executor {
+                    if (submitted++ == 0 && rejectFirstCall) throw RejectedExecutionException("saturated")
+                    pending.add(it)
+                }
+            },
+            errorListener = OcppErrorListener { events.add(it) }
+        )
+
+        init {
+            app.newRoutingHandler()(
+                Http4kRequest(Method.GET, "/ws/CS1").header("Sec-WebSocket-Protocol", "ocpp1.6")
+            ).consumer(socket)
+        }
+
+        fun receive(id: String) = socket.triggerMessage(WsMessage("""[2,"$id","Heartbeat",{}]"""))
+
+        fun runNextCall() = pending.removeFirst().run()
+
+        /** Expects [id] to hold the only slot: a further call is refused until it is answered, and accepted then. */
+        fun expectOnlySlotTakenBy(id: String) {
+            expectThat(app.callsInFlightPerStation()).isEqualTo(mapOf("cs1" to 1))
+            receive("over-1")
+            expectThat(sent.last()).isEqualTo("""[4,"over-1","InternalError","Internal error",{}]""")
+            expectThat(events.last().cause).isA<StationCallLimitExceededException>()
+
+            expectThat(pending.size).isEqualTo(1)
+            runNextCall()
+            expectThat(sent.last()).isEqualTo("""[3,"$id",{}]""")
+            expectThat(app.callsInFlightPerStation()).isEqualTo(emptyMap())
+            expectThat(app.callsInFlight()).isEqualTo(0)
         }
     }
 
@@ -493,15 +644,14 @@ class OcppWampServerCallsExecutorTest {
             }
         }
 
-        fun awaitNoCallInFlight() = awaitCallsInFlight(emptyMap())
-
-        // the slot of a call is freed once its answer is sent: poll the count, within a bound that fails loudly
-        fun awaitCallsInFlight(expected: Map<String, Int>) {
+        // a call of a closed connection, or dropped, ends without a frame to wait for: poll the count, within a bound
+        // that fails loudly
+        fun awaitNoCallInFlight() {
             val app = wampServer as UndertowOcppWampServer
             val start = TimeSource.Monotonic.markNow()
-            while (app.callsInFlightPerStation() != expected) {
+            while (app.callsInFlightPerStation().isNotEmpty()) {
                 if (start.elapsedNow() > 5.seconds) {
-                    throw AssertionError("calls in flight ${app.callsInFlightPerStation()}, expected $expected")
+                    throw AssertionError("calls still in flight: ${app.callsInFlightPerStation()}")
                 }
                 Thread.sleep(5)
             }
