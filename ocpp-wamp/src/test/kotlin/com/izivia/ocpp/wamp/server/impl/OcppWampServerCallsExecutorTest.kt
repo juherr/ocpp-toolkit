@@ -193,7 +193,8 @@ class OcppWampServerCallsExecutorTest {
                 get { errorCode }.isEqualTo(MessageErrorCode.INTERNAL_ERROR)
                 get { ocppId }.isEqualTo("CS1")
                 get { messageId }.isEqualTo("over-1")
-                get { cause }.isA<RejectedExecutionException>()
+                // a rejection too, but told apart from the saturation of the executor
+                get { cause }.isA<StationCallLimitExceededException>().isA<RejectedExecutionException>()
             }
             awaitNoCallInFlight()
         }
@@ -283,7 +284,9 @@ class OcppWampServerCallsExecutorTest {
             awaitNoCallInFlight()
             station.send(call("call-1"))
             expectThat(station.next().resultId()).isEqualTo("call-1")
-            expectThat(events).single().get { cause }.isA<RejectedExecutionException>()
+            // the saturation of the executor, not the bound of the station
+            expectThat(events).single().get { cause }
+                .isA<RejectedExecutionException>().not().isA<StationCallLimitExceededException>()
         }
     }
 

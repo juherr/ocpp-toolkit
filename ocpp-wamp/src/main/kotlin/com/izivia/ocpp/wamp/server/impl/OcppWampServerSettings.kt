@@ -15,7 +15,8 @@ import java.util.concurrent.atomic.AtomicInteger
  * Whatever the executor, a station has at most [maxCallsPerStation] calls running or queued, so that one station that
  * does not wait for its answers cannot take every thread from the others; many stations sending slow calls still can.
  * A rejected CALL, by the executor or by the bound of its station, is answered with one `InternalError` CALLERROR and
- * reported once to the server's `OcppErrorListener`, as a `TRANSPORT_ERROR` event with the `INTERNAL_ERROR` code.
+ * reported once to the server's `OcppErrorListener`, as a `TRANSPORT_ERROR` event with the `INTERNAL_ERROR` code; the
+ * `cause` of the event is a [StationCallLimitExceededException] when the bound of the station rejected it.
  *
  * @property timeoutInMs how long a call to a station waits for its answer, and how long the server shutdown waits for
  * the inbound calls in flight to be answered.

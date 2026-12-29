@@ -32,7 +32,6 @@ import java.util.*
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ConcurrentMap
 import java.util.concurrent.Executor
-import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
@@ -380,13 +379,14 @@ class OcppWampServerApp internal constructor(
      *
      * A call beyond [OcppWampServerSettings.maxCallsPerStation], or that the executor does not run, by a rejection or
      * otherwise, is answered with an `InternalError` CALLERROR and reported once as a
-     * [OcppErrorCategory.TRANSPORT_ERROR], unless the executor failed with a [VirtualMachineError].
+     * [OcppErrorCategory.TRANSPORT_ERROR], unless the executor failed with a [VirtualMachineError]. The cause of the
+     * former is a [StationCallLimitExceededException].
      */
     private fun ChargingStationConnection.submitCall(message: WampMessage, call: () -> Unit) {
         val task = InboundCall(ocppId, call)
         try {
             if (!callsPerStation.tryAcquire(ocppId)) {
-                throw RejectedExecutionException(
+                throw StationCallLimitExceededException(
                     "${settings.maxCallsPerStation} calls of the station already in flight"
                 )
             }
